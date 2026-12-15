@@ -76,6 +76,10 @@ class DemoTerminalTests(unittest.TestCase):
                 wait_for("Reset redeemed for Personal")
                 os.write(master, b"\x1bOQ")  # F2
                 wait_for("Build a thread resumer")
+                wait_for("RUN")
+                opened_at = len(transcript)
+                frames = [glyph.encode() for glyph in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"]
+                wait_until(lambda: sum(frame in transcript[opened_at:] for frame in frames) >= 2)
                 os.write(master, b"shutter")  # Typing starts a live full-text search
                 wait_for("1 matches / 9 local threads")
                 os.write(master, b"\r")

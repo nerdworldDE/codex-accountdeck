@@ -45,7 +45,7 @@ Other users report the same CLI symptom and related Desktop problems after accou
 
 You need **Python 3.10+ with `curses`**, the [Codex CLI](https://github.com/openai/codex), and [Codex-Auth](https://github.com/Loongphy/codex-auth) on your `PATH`. Tested on Linux/WSL and macOS, including automated terminal tests. The thread renamer is bundled.
 
-**1.4.0** adds saved reset redemption and a persistent thread index for faster search as you type. Existing Homebrew users can update with `brew update` followed by `brew upgrade nerdworldDE/tap/codex-accountdeck`.
+**1.5.0** adds a live spinner for working sessions in the Threads tab and a release check under **F3**. Existing Homebrew users can update with `brew update` followed by `brew upgrade nerdworldDE/tap/codex-accountdeck`.
 
 ### Homebrew
 
@@ -137,7 +137,7 @@ Select an account and press **`x`**. Use **↑ / ↓** to choose a credit by its
 
 ### Find and resume a conversation
 
-The Threads tab reads local Codex metadata directly and lists every matching thread, including conversations hidden by Codex's account-scoped history filter. It loads all local threads. The default table shows activity, title and directory; login details remain optional. Subagents and attached side chats are hidden initially; F6 can include them for discovery, while their parent conversation is the resumable entry.
+The Threads tab reads local Codex metadata directly and lists every matching thread, including conversations hidden by Codex's account-scoped history filter. The **RUN** column stays on the left and shows a spinner while Codex is working. AccountDeck checks visible threads once a second and ignores unfinished turns after 24 hours without activity. The default table also shows last activity, title and directory. Login details remain optional. Subagents and attached side chats are hidden initially; F6 can include them for discovery, while their parent conversation is the resumable entry.
 
 1. Press **F2** and start typing. Search covers titles, paths, IDs, models, login labels, user/assistant messages and textual tool output. Results prioritize **titles → user prompts → other conversation text → remaining metadata**. More matching terms in a higher-priority field come first; the chosen sort breaks ties. Words can match different parts of a conversation; quote an exact phrase. **Ctrl+U** clears the query, **F4** toggles full text.
 2. Press **F6** to open the filter panel. Choose a field with **Enter**, then select a visible option; type to narrow the choices. Directory choices include subfolders, and you can enter a custom path. **F6 / Apply** applies the panel, **Esc / Cancel** discards changes, and **Ctrl+L / Reset** restores defaults. Filters combine with the text query.

@@ -24,6 +24,11 @@ DEFAULT_COLUMNS = ["updated", "title", "cwd"]
 SORTS = ["updated", "created", "title", "cwd", "account", "model", "tokens", "source"]
 
 
+def spinner_frame():
+    frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    return frames[int(time.monotonic() * 10) % len(frames)]
+
+
 class ResumerView:
     def __init__(self, home, renamer, directory=""):
         self.store, self.renamer = ThreadStore(home), renamer
@@ -44,6 +49,7 @@ class ResumerView:
         self.messages, self.generation, self.cancelled = Queue(), 0, threading.Event()
         self.jobs, self.search_worker = Queue(maxsize=1), None
         self.index_worker, self.index_cancelled = None, threading.Event()
+        self.working_worker, self.working, self.working_due = None, set(), 0.0
         self.indexing = self.reload_requested = self.index_changed = False
         self.last_index = 0.0
         self.index_status = ""
@@ -225,6 +231,18 @@ class ResumerView:
 
         self.submit(work)
 
+    def poll_working(self, rows):
+        now = time.monotonic()
+        if not rows or now < self.working_due or (self.working_worker and self.working_worker.is_alive()):
+            return
+        self.working_due = now + 1
+
+        def work():
+            self.messages.put(("working", None, self.store.working_ids(rows)))
+
+        self.working_worker = threading.Thread(target=work, daemon=True, name="accountdeck-thread-status")
+        self.working_worker.start()
+
     def finish_pending(self):
         while True:
             try:
@@ -252,6 +270,8 @@ class ResumerView:
                 self.pending, self.error, self.status = False, True, payload
             elif kind == "results":
                 self.show_results(*payload)
+            elif kind == "working":
+                self.working = payload
             elif kind == "excerpt":
                 identity, excerpt = payload
                 self.snippets[identity] = excerpt
@@ -347,8 +367,13 @@ class ResumerView:
         for y in range(9, bottom):
             line(y, 2, "│", 1, style("border"))
             line(y, width - 3, "│", 1, style("border"))
-        columns = self.layout(width - 10)
-        x = 5
+        rows = self.visible[self.offset:self.offset + page]
+        self.poll_working(rows)
+        frame = spinner_frame()
+        line(9, 5, "RUN", 3, style("muted") | curses.A_BOLD)
+        line(9, 8, " │ ", 3, style("border"))
+        columns = self.layout(width - 16)
+        x = 11
         for position, (key, size) in enumerate(columns):
             label = COLUMNS[key][0] + ((" ↓" if self.reverse else " ↑") if key == self.sort else "")
             line(9, x, self.renamer.fit(label, size), size, style("accent" if key == self.sort else "muted") | curses.A_BOLD)
@@ -357,14 +382,17 @@ class ResumerView:
                 line(9, x, " │ ", 3, style("border"))
             x += 3
         line(10, 2, "├" + "─" * (width - 6) + "┤", width - 4, style("border"))
-        for index, row in enumerate(self.visible[self.offset:self.offset + page]):
+        for index, row in enumerate(rows):
             selected = self.offset + index == self.index
             attr = thread_style(row) | (curses.A_BOLD | curses.A_REVERSE if selected else 0)
             y = 11 + index
             if selected:
                 line(y, 3, " " * (width - 6), width - 6, attr)
                 line(y, 3, "›", 1, attr)
-            x = 5
+            if row.id in self.working:
+                line(y, 6, frame, 1, attr if selected else style("green") | curses.A_BOLD)
+            line(y, 8, " │ ", 3, attr if selected else style("border"))
+            x = 11
             for position, (key, size) in enumerate(columns):
                 line(y, x, self.renamer.fit(self.value(row, key), size), size, attr)
                 x += size
@@ -655,6 +683,6 @@ class ResumerView:
         self.cancelled.set()
         self.index_cancelled.set()
         self.submit(None)
-        for worker in (self.index_worker, self.search_worker):
+        for worker in (self.index_worker, self.search_worker, self.working_worker):
             if worker is not None:
                 worker.join(timeout=2)

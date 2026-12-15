@@ -92,6 +92,8 @@ def create_demo(home):
                 {"type": "event_msg", "payload": {"type": "user_message", "message": prompt}},
                 {"type": "event_msg", "payload": {"type": "agent_message", "message": answer}},
             ]
+            if position == 0:
+                records.append({"type": "event_msg", "payload": {"type": "task_started"}})
             path.write_text("\n".join(json.dumps(record) for record in records) + "\n")
             updated = int((now - timedelta(minutes=minutes)).timestamp())
             created = int((now - timedelta(days=position + 1)).timestamp())

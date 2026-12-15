@@ -75,6 +75,67 @@ class ResumerTests(unittest.TestCase):
     def target(self):
         return next(row for row in self.store.load() if row.id == FIRST)
 
+    def test_working_state_tracks_latest_turn_and_ignores_stale_turns(self):
+        target = self.target()
+        stale = SavedThread(SECOND, "Stale")
+        now = int(time.time())
+        with closing(sqlite3.connect(self.home / "thread_history_1.sqlite")) as db:
+            db.execute("CREATE TABLE thread_turns (thread_id TEXT, rollout_ordinal INTEGER, status TEXT, started_at INTEGER)")
+            with db:
+                db.executemany("INSERT INTO thread_turns VALUES (?,?,?,?)", [
+                    (FIRST, 1, "inProgress", now), (SECOND, 1, "inProgress", now - 90000)])
+            self.assertEqual(self.store.working_ids([target, stale]), {FIRST})
+            for ordinal, status in enumerate(("completed", "interrupted", "failed"), 2):
+                with db:
+                    db.execute("INSERT INTO thread_turns VALUES (?,?,?,?)", (FIRST, ordinal, status, now))
+                self.assertEqual(self.store.working_ids([target]), set())
+
+    def test_working_state_survives_large_tool_output_and_partial_writes(self):
+        target = self.target()
+        start = json.dumps({"type": "event_msg", "payload": {"type": "task_started"}})
+        done = json.dumps({"type": "event_msg", "payload": {"type": "task_complete"}})
+        output = json.dumps({"type": "response_item", "payload": {"output": "x" * 300000}})
+        self.rollout.write_text(f"{start}\n{output}\n")
+        self.assertEqual(self.store.working_ids([target]), {FIRST})
+        with self.rollout.open("a") as stream:
+            stream.write(done[:20])
+        self.assertEqual(self.store.working_ids([target]), {FIRST})
+        with self.rollout.open("a") as stream:
+            stream.write(done[20:] + "\n")
+        self.assertEqual(self.store.working_ids([target]), set())
+        self.rollout.write_text(start + "\n")
+        self.assertEqual(self.store.working_ids([target]), {FIRST})
+
+    def test_working_spinner_stays_left_and_stops_after_rollout_abort(self):
+        view = ResumerView(self.home, load_renamer(PROJECT))
+        self.addCleanup(view.close)
+        view.visible = [self.target(), SavedThread(SECOND, "Idle")]
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 76)
+
+        def draw(now):
+            line = Mock()
+            with patch("hub_resumer.time.monotonic", return_value=now):
+                view.draw(screen, line, lambda name: 0, lambda row: 0)
+            return {(y, x): text for (y, x, text, *_), _kwargs in line.call_args_list}
+
+        def event(kind, now):
+            with self.rollout.open("a") as stream:
+                stream.write(json.dumps({"type": "event_msg", "payload": {"type": kind}}) + "\n")
+            draw(now)
+            view.working_worker.join(timeout=2)
+            view.finish_pending()
+
+        event("task_started", 1)
+        cells = draw(1)
+        self.assertEqual(cells[9, 5], "RUN")
+        self.assertEqual(cells[11, 6], "⠋")
+        self.assertNotIn((12, 6), cells)
+        view.handle_key(curses.KEY_SRIGHT, 5)
+        self.assertEqual(draw(1.1)[11, 6], "⠙")
+        event("turn_aborted", 2)
+        self.assertNotIn((11, 6), draw(2))
+
     def test_discovery_has_no_active_login_or_recent_page_filter(self):
         with closing(sqlite3.connect(self.home / "state_5.sqlite")) as db, db:
             db.executemany("INSERT INTO threads (id,name,cwd,updated_at,source,archived) VALUES (?,?,?,?,?,0)",

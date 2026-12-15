@@ -20,12 +20,12 @@ from codex_resets import timestamp
 from hub_accounts import (AccountService, CommandError, Controller, clean, expires_in,
                           merge_local, redeemable_credits, registry_snapshot, remaining_percent, reset_count,
                           short_time, usable_credits)
-from hub_resumer import ResumerView
+from hub_resumer import ResumerView, spinner_frame
 from hub_threads import resume_plan
 from hub_updates import ReleaseCheck, UpdateError, UpdateStatus, apply_update, release_page
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 UTC = timezone.utc
 
 
@@ -483,8 +483,7 @@ class HubApp:
         if self.tab == "threads" and self.threads.pending:
             message, error = "Saving thread name…", False
         if self.loading or self.action or (self.tab == "threads" and (self.threads.pending or self.resumer.pending)):
-            spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[int(time.monotonic() * 10) % 10]
-            message = spinner + " " + message
+            message = spinner_frame() + " " + message
         self.line(height - 1, 2, clean(message), width - 4, self.style("red" if error else "accent"))
 
     def window_values(self, account, field):

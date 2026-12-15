@@ -156,6 +156,7 @@ class ThreadStore:
         self.cache_dir = Path(cache_dir) if cache_dir else self.home / "accountdeck"
         self.cache_path = self.cache_dir / "thread-search.sqlite"
         self.paths = {}
+        self.rollout_status = {}
 
     @staticmethod
     def rollout_id(path, fallback):
@@ -189,6 +190,91 @@ class ThreadStore:
     def database(self):
         paths = [(int(p.stem[6:]), p) for p in self.home.glob("state_*.sqlite") if p.stem[6:].isdigit()]
         return max(paths)[1] if paths else None
+
+    def working_ids(self, threads):
+        """Check the latest turn of each on-screen thread, independently of search."""
+        # A crashed client can leave an inProgress turn behind indefinitely.
+        cutoff = time.time() - 24 * 60 * 60
+        history = self.home / "thread_history_1.sqlite"
+        latest = {}
+        if history.is_file():
+            try:
+                with read_only(history) as db:
+                    for thread in threads:
+                        identity = self.rollout_id(thread.path, thread.id)
+                        latest[thread.id] = db.execute(
+                            "SELECT status, started_at FROM thread_turns WHERE thread_id=? "
+                            "ORDER BY rollout_ordinal DESC LIMIT 1", (identity,)).fetchone()
+            except sqlite3.Error:
+                pass
+        working = set()
+        for thread in threads:
+            turn = latest.get(thread.id)
+            if turn is not None:
+                if turn["status"] == "inProgress" and max(number(turn["started_at"]), thread.updated) >= cutoff:
+                    working.add(thread.id)
+            elif thread.path and self.rollout_working(thread.path, cutoff):
+                working.add(thread.id)
+        return working
+
+    def rollout_working(self, path, cutoff):
+        """Older clients only record turn boundaries in the rollout."""
+        try:
+            stat = Path(path).stat()
+            if stat.st_mtime < cutoff:
+                return False
+            offset, working = 0, False
+            previous = self.rollout_status.get(path)
+            if previous and os.path.samestat(previous[0], stat):
+                old, active = previous
+                if old.st_size == stat.st_size and old.st_mtime_ns == stat.st_mtime_ns:
+                    return active
+                if old.st_size < stat.st_size:
+                    offset, working = old.st_size, active
+
+            with Path(path).open("rb") as stream:
+                # Try the tail first. A long turn can start well before it.
+                limit = 256 * 1024
+                state = None
+                if stat.st_size - offset > limit:
+                    stream.seek(stat.st_size - limit)
+                    stream.readline(limit)
+                    state = self.latest_turn(stream, stat.st_size)
+                if state is None:
+                    stream.seek(offset)
+                    state = self.latest_turn(stream, stat.st_size)
+                if state is not None:
+                    working = state
+                # Only cache complete lines so a split event is read again on append.
+                if stat.st_size:
+                    stream.seek(stat.st_size - 1)
+                    if stream.read(1) == b"\n":
+                        self.rollout_status[path] = stat, working
+            return working
+        except OSError:
+            return False
+
+    @staticmethod
+    def latest_turn(stream, end):
+        working = None
+        remaining = end - stream.tell()
+        while remaining > 0:
+            line = stream.readline(remaining)
+            if not line:
+                break
+            remaining -= len(line)
+            if b'"event_msg"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+                if event.get("type") != "event_msg":
+                    continue
+                kind = event["payload"]["type"]
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            if kind in ("task_started", "task_complete", "turn_aborted"):
+                working = kind == "task_started"
+        return working
 
     def load(self):
         path = self.database()
