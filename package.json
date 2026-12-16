@@ -1,6 +1,6 @@
 {
   "name": "codex-accountdeck",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Switch Codex accounts, track quotas and saved resets, and search, rename or resume local conversations in one terminal dashboard.",
   "license": "MIT",
   "homepage": "https://github.com/nerdworldDE/codex-accountdeck#readme",

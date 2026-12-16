@@ -24,7 +24,7 @@ from hub_threads import resume_plan
 from hub_updates import ReleaseCheck, UpdateError, UpdateStatus, apply_update, release_page
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 UTC = timezone.utc
 ENTER = ("\n", "\r", curses.KEY_ENTER)
 CLOSE_KEYS = ("\x1b", "\x04", "\x03", "\x11")  # Esc, Ctrl+D, Ctrl+C, Ctrl+Q
@@ -759,7 +759,8 @@ class HubApp:
             self.status = "Finishing the current operation…"
         elif key == curses.KEY_LEFT:
             self.focus = "accounts"
-        elif self.focus == "threads":
+        elif self.focus == "threads" or (isinstance(key, str) and key.isprintable()):
+            self.focus = "threads"
             self.status_until = 0.0
             if self.resumer.handle_key(key) == "resume":
                 self.resume_selected()

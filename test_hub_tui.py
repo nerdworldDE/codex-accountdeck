@@ -68,7 +68,7 @@ class TerminalJourneyTests(unittest.TestCase):
                 self.assertNotIn(b"Traceback", transcript)
                 wait_until(lambda: b"v9.0.0" in transcript)
                 wait_until(lambda: b"Original thread 0" in transcript)
-                os.write(master, b"q\x1b[21~\x1bOR\x1b[15~")  # obsolete shortcuts do nothing
+                os.write(master, b"\x1b[21~\x1bOR\x1b[15~")  # obsolete function keys do nothing
                 os.write(master, b"\x1bOC\x1bOC\x1bOB\r")  # Threads, options, Rename
                 wait_until(lambda: b"Rename thread" in transcript)
                 os.write(master, b"Renamed title\x1bODX\r")  # left stays in the editor

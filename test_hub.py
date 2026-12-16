@@ -299,15 +299,23 @@ class LayoutTests(unittest.TestCase):
             self.addCleanup(app.close)
             with patch.object(app, "login") as login, patch.object(app, "start_action") as action, \
                     patch.object(app, "refresh") as refresh:
-                for key in [*"qQjklLrRdDxX\t", *(getattr(curses, f"KEY_F{i}") for i in range(1, 11))]:
+                for key in ["\t", "\x7f", *(getattr(curses, f"KEY_F{i}") for i in range(1, 11))]:
                     self.assertTrue(app.handle_key(key))
                     self.assertEqual(app.focus, "accounts")
                     self.assertIsNone(app.menu_choice)
+                for key in "qQjklLrRdDxX":
+                    self.assertTrue(app.handle_key(key))
+                    self.assertEqual(app.focus, "threads")
+                self.assertEqual(app.resumer.query, "qQjklLrRdDxX")
+                app.handle_key(curses.KEY_LEFT)
                 login.assert_not_called()
                 action.assert_not_called()
                 refresh.assert_not_called()
                 app.handle_key("\n")
                 self.assertEqual(app.menu_choice, 0)
+                app.handle_key("x")
+                self.assertEqual(app.focus, "accounts")
+                self.assertEqual(app.resumer.query, "qQjklLrRdDxX")
                 self.assertTrue(app.handle_key("\x1b"))
                 self.assertIsNone(app.menu_choice)
                 app.handle_key("\n")

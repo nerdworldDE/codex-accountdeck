@@ -55,9 +55,8 @@ class ResumerTerminalTests(unittest.TestCase):
                 return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
             try:
                 wait_for("account-4@example.org")
-                os.write(master, b"\x1bOC")  # Threads
                 wait_for("Door tracking")
-                os.write(master, b"quartz-falcon")
+                os.write(master, b"quartz-falcon")  # Start typing directly in Accounts.
                 wait_for("1 matches / 5")
                 wait_for("Only in the conversation")
                 os.write(master, b"\x1bOC\r")  # Thread options, Filters
