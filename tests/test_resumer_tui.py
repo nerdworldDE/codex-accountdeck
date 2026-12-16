@@ -65,16 +65,18 @@ class ResumerTerminalTests(unittest.TestCase):
                 wait_for("Choose directory")
                 os.write(master, b"\x1bOB\r")  # Enter a directory path
                 wait_for("Directory filter")
+                before_filter = len(transcript)
                 os.write(master, str(project).encode() + b"\r" + b"\x1bOB" * 5 + b"\r")
                 wait_for("Filters (1)")
+                # The filter queues a new search. Its excerpt appears only after results arrive.
+                wait_until(lambda: b"Only in the conversation" in transcript[before_filter:])
                 os.write(master, b"\x1bOC" + b"\x1bOB" * 2 + b"\r")
                 wait_for("Visible columns")
                 os.write(master, b"\x1bOB" * 4 + b"\r\x1b")  # Toggle model, close
                 time.sleep(.1)
                 os.write(master, b"\x1bOC" + b"\x1bOB" * 3 + b"\r")
-                wait_for("Sort threads")
+                wait_for("Filtered results always show the latest activity first")
                 os.write(master, b"\r")
-                time.sleep(.15)  # allow the filter's background search to publish its result
                 os.write(master, b"\r")  # Resume
                 wait_until(lambda: ["--cd", str(nested), "resume", "--", FIRST] in commands())
                 wait_for("Returned from Codex")
