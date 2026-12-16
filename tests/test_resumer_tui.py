@@ -55,23 +55,24 @@ class ResumerTerminalTests(unittest.TestCase):
                 return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
             try:
                 wait_for("account-4@example.org")
-                os.write(master, b"\x1bOQ")  # F2
+                os.write(master, b"\x1bOC")  # Threads
                 wait_for("Door tracking")
                 os.write(master, b"quartz-falcon")
-                wait_for("1 matches / 5 local threads")
+                wait_for("1 matches / 5")
                 wait_for("Only in the conversation")
-                os.write(master, b"\x1b[17~")  # F6
+                os.write(master, b"\x1bOC\r")  # Thread options, Filters
                 wait_for("Thread filters")
                 os.write(master, b"\r")
                 wait_for("Choose directory")
                 os.write(master, b"\x1bOB\r")  # Enter a directory path
                 wait_for("Directory filter")
-                os.write(master, str(project).encode() + b"\r\x1b[17~")
-                wait_for("(+ subfolders)")
-                os.write(master, b"\x1b[18~")  # F7
+                os.write(master, str(project).encode() + b"\r" + b"\x1bOB" * 5 + b"\r")
+                wait_for("Filters (1)")
+                os.write(master, b"\x1bOC" + b"\x1bOB" * 2 + b"\r")
                 wait_for("Visible columns")
-                os.write(master, b"\x1bOB" * 5 + b" \r")  # model checkbox
-                os.write(master, b"\x1b[19~")  # F8
+                os.write(master, b"\x1bOB" * 4 + b"\r\x1b")  # Toggle model, close
+                time.sleep(.1)
+                os.write(master, b"\x1bOC" + b"\x1bOB" * 3 + b"\r")
                 wait_for("Sort threads")
                 os.write(master, b"\r")
                 time.sleep(.15)  # allow the filter's background search to publish its result
@@ -81,9 +82,9 @@ class ResumerTerminalTests(unittest.TestCase):
                 self.assertFalse(any(call[0] == "switch" or call[:3] == ["app-server", "daemon", "start"] for call in commands()))
                 os.write(master, b"\x1bOD")  # left -> Accounts
                 wait_for("account-3@example.org")
-                os.write(master, b"\x1bOQ")  # F2 again
+                os.write(master, b"\x1bOC")  # Threads again
                 time.sleep(.1)
-                os.write(master, b"\x1b[21~")  # F10
+                os.write(master, b"\x1b")  # quit even with a query
                 wait_for_exit(process, master)
                 self.assertEqual(process.returncode, 0)
                 self.assertNotIn(b"Traceback", transcript)

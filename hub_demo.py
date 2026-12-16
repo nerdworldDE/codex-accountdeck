@@ -94,6 +94,8 @@ def create_demo(home):
             ]
             if position == 0:
                 records.append({"type": "event_msg", "payload": {"type": "task_started"}})
+            for record in records:
+                record["timestamp"] = (now - timedelta(minutes=minutes)).isoformat()
             path.write_text("\n".join(json.dumps(record) for record in records) + "\n")
             updated = int((now - timedelta(minutes=minutes)).timestamp())
             created = int((now - timedelta(days=position + 1)).timestamp())

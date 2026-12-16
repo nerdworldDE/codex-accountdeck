@@ -14,14 +14,15 @@ from hub_accounts import clean
 from hub_threads import ThreadStore, account_label, in_directory, terms, time_label
 
 COLUMNS = {
-    "updated": ("LAST ACTIVE", 16, 12), "title": ("TITLE", 45, 18),
-    "cwd": ("DIRECTORY", 32, 14), "account": ("LOGIN", 25, 12),
+    "updated": ("LAST ACTIVE", 12, 12), "title": ("TITLE", 45, 14),
+    "account": ("LOGIN", 25, 12),
     "created": ("CREATED", 16, 12), "model": ("MODEL", 20, 12),
     "tokens": ("TOKENS", 12, 8), "source": ("SOURCE", 12, 8),
     "archived": ("STATUS", 10, 8), "id": ("THREAD ID", 36, 12),
 }
-DEFAULT_COLUMNS = ["updated", "title", "cwd"]
-SORTS = ["updated", "created", "title", "cwd", "account", "model", "tokens", "source"]
+COLUMN_GAP = 2
+DEFAULT_COLUMNS = ["updated", "title"]
+SORTS = ["updated", "created", "title", "account", "model", "tokens", "source"]
 
 
 def spinner_frame():
@@ -91,10 +92,10 @@ class ResumerView:
         def value(row):
             field = account_label(row, self.accounts) if self.sort == "account" else getattr(row, self.sort)
             return field.casefold() if isinstance(field, str) else field
-        self.visible.sort(key=lambda row: (value(row), row.id), reverse=self.reverse)
-        if self.query.strip():
-            # Stable sorting keeps the chosen column as the tie-breaker.
-            self.visible.sort(key=lambda row: self.ranks.get(row.id, (0, 0, 0)))
+        if self.query.strip() or self.filter_count() or (self.sort == "updated" and self.reverse):
+            self.visible.sort(key=lambda row: row.activity_order(self.ranks))
+        else:
+            self.visible.sort(key=lambda row: (value(row), row.id), reverse=self.reverse)
         self.index = next((i for i, row in enumerate(self.visible) if row.id == selected_id), 0)
         self.index = min(self.index, max(0, len(self.visible) - 1))
         self.offset = min(self.offset, self.index)
@@ -264,7 +265,7 @@ class ResumerView:
                     self.reload_requested = False
                     self.start_index()
                 elif not self.loaded:
-                    self.pending, self.error, self.status = False, True, payload or "Unable to load threads · F5 retries"
+                    self.pending, self.error, self.status = False, True, payload or "Unable to load threads"
             elif kind == "search_error":
                 self.visible, self.ranks, self.index, self.offset = [], {}, 0, 0
                 self.pending, self.error, self.status = False, True, payload
@@ -288,15 +289,12 @@ class ResumerView:
             return f"{row.tokens:,}"
         if key == "archived":
             return "Archived" if row.archived else "Active"
-        if key == "cwd":
-            parts = Path(row.cwd).parts
-            return "…/" + str(Path(*parts[-3:])) if len(parts) > 4 else clean(row.cwd or "—")
         return clean(getattr(row, key) or "—")
 
     def layout(self, available):
         columns = self.columns[min(self.column_offset, len(self.columns) - 1):]
         widths = [COLUMNS[key][1] for key in columns]
-        while sum(widths) + 3 * (len(widths) - 1) > available:
+        while sum(widths) + COLUMN_GAP * (len(widths) - 1) > available:
             shrinkable = [i for i, key in enumerate(columns) if widths[i] > COLUMNS[key][2]]
             if not shrinkable:
                 break
@@ -307,123 +305,83 @@ class ResumerView:
             if used + width > available:
                 break
             result.append((key, width))
-            used += width + 3
+            used += width + COLUMN_GAP
         return result
 
-    @staticmethod
-    def page_size(height):
-        return max(1, height - (19 if height >= 22 else 15))
-
-    def short_path(self, path, width):
-        text = clean(path)
-        if self.renamer.cell_width(text) <= width:
-            return text
-        while text and self.renamer.cell_width(text) > max(0, width - 1):
-            text = text[1:]
-        return "…" + text
-
-    def draw(self, screen, line, style, thread_style):
-        height, width = screen.getmaxyx()
-        line(4, 2, f"{len(self.visible)} THREADS", width - 4, style("text") | curses.A_BOLD)
-        order = "RELEVANCE" if self.query.strip() else COLUMNS[self.sort][0]
-        order += "  ↓" if self.reverse else "  ↑"
-        line(4, max(18, width - len(order) - 3), order, len(order), style("purple"))
-
-        line(5, 2, "╭" + "─" * (width - 6) + "╮", width - 4, style("accent"))
-        line(5, 5, " SEARCH · type to filter ", 26, style("accent") | curses.A_BOLD)
+    def draw(self, screen, line, style, thread_style, left, focused):
+        height, columns = screen.getmaxyx()
+        width = columns - left - 2
+        accent = style("accent" if focused else "muted")
+        line(4, left, f"{len(self.visible)} THREADS", width, accent | curses.A_BOLD)
         active = self.filter_count()
-        button = f" F6 Filters{f' · {active}' if active else ''} "
-        line(5, width - len(button) - 5, button, len(button), style("amber" if active else "accent"))
-        line(6, 2, "│", 1, style("accent"))
-        line(6, width - 3, "│", 1, style("accent"))
+        button = "Filters" + (f" ({active})" if active else "") + " & more →"
+        line(4, left + width - len(button), button, len(button), style("amber") if active else accent)
+        line(5, left, "╭" + "─" * (width - 2) + "╮", width, accent)
+        line(6, left, "│", 1, accent)
+        line(6, left + width - 1, "│", 1, accent)
         if self.search_editor.value != self.query:
             self.search_editor = self.renamer.LineEditor(self.query)
-        text, _ = self.search_editor.viewport(width - 11)
-        line(6, 4, "› " + (text or "Search titles, prompts and conversations…"), width - 8,
-             style("text" if text else "muted"))
-        line(7, 2, "╰" + "─" * (width - 6) + "╯", width - 4, style("accent"))
+        text, _ = self.search_editor.viewport(width - 6)
+        line(6, left + 2, "› " + (text or "Search conversations…"), width - 4, style("text" if text else "muted"))
+        line(7, left, "╰" + "─" * (width - 2) + "╯", width, accent)
         scope = self.archive.title() + " · " + ("Full text" if self.full_text else "Titles & paths")
-        if self.directory:
-            suffix = " (+ subfolders)"
-            path_width = width - 14 - self.renamer.cell_width(scope + " · " + suffix)
-            scope += " · " + self.short_path(self.directory, max(1, path_width)) + suffix
         if self.account:
             scope += " · Login filter"
         if self.source:
-            scope += " · " + self.source
+            scope += " · " + clean(self.source)
         if self.include_agents:
             scope += " · Agents included"
-        line(7, 5, " " + scope + " ", width - 12, style("muted"))
+        line(7, left + 3, " " + scope + " ", width - 6, style("muted"))
 
-        bottom, details = height - 4, height >= 22
-        line(8, 2, "╭" + "─" * (width - 6) + "╮", width - 4, style("border"))
-        line(8, 5, " CONVERSATIONS ", 15, style("muted"))
-        page = self.page_size(height)
-        self.offset = min(self.offset, self.index)
-        if self.index >= self.offset + page:
-            self.offset = self.index - page + 1
-        showing = f" {self.offset + 1 if self.visible else 0}–{min(len(self.visible), self.offset + page)} / {len(self.visible)} "
-        line(8, width - len(showing) - 5, showing, len(showing), style("muted"))
-        for y in range(9, bottom):
-            line(y, 2, "│", 1, style("border"))
-            line(y, width - 3, "│", 1, style("border"))
+        page = height - 14
+        self.offset = max(0, min(self.offset, self.index, len(self.visible) - page), self.index - page + 1)
         rows = self.visible[self.offset:self.offset + page]
         self.poll_working(rows)
         frame = spinner_frame()
-        line(9, 5, "RUN", 3, style("muted") | curses.A_BOLD)
-        line(9, 8, " │ ", 3, style("border"))
-        columns = self.layout(width - 16)
-        x = 11
-        for position, (key, size) in enumerate(columns):
-            label = COLUMNS[key][0] + ((" ↓" if self.reverse else " ↑") if key == self.sort else "")
-            line(9, x, self.renamer.fit(label, size), size, style("accent" if key == self.sort else "muted") | curses.A_BOLD)
-            x += size
-            if position + 1 < len(columns):
-                line(9, x, " │ ", 3, style("border"))
-            x += 3
-        line(10, 2, "├" + "─" * (width - 6) + "┤", width - 4, style("border"))
+        line(8, left, "RUN", 3, style("muted") | curses.A_BOLD)
+        layout = self.layout(width - 4)
+        filtered = bool(self.query.strip() or active)
+        sort, reverse = ("updated", True) if filtered else (self.sort, self.reverse)
+        x = left + 4
+        for key, size in layout:
+            label = COLUMNS[key][0]
+            if key == sort:
+                label = ("ACTIVITY" if key == "updated" else label) + (" ↓" if reverse else " ↑")
+            line(8, x, label, size, style("accent" if key == sort else "muted") | curses.A_BOLD)
+            x += size + COLUMN_GAP
+        line(9, left, "─" * width, width, style("border"))
         for index, row in enumerate(rows):
-            selected = self.offset + index == self.index
+            selected = focused and self.offset + index == self.index
             attr = thread_style(row) | (curses.A_BOLD | curses.A_REVERSE if selected else 0)
-            y = 11 + index
+            y = 10 + index
             if selected:
-                line(y, 3, " " * (width - 6), width - 6, attr)
-                line(y, 3, "›", 1, attr)
+                line(y, left, "›" + " " * (width - 1), width, attr)
             if row.id in self.working:
-                line(y, 6, frame, 1, attr if selected else style("green") | curses.A_BOLD)
-            line(y, 8, " │ ", 3, attr if selected else style("border"))
-            x = 11
-            for position, (key, size) in enumerate(columns):
-                line(y, x, self.renamer.fit(self.value(row, key), size), size, attr)
-                x += size
-                if position + 1 < len(columns):
-                    line(y, x, " │ ", 3, attr if selected else style("border"))
-                x += 3
+                line(y, left + 1, frame, 1, attr if selected else style("green") | curses.A_BOLD)
+            x = left + 4
+            for key, size in layout:
+                value = self.value(row, key)
+                if self.renamer.cell_width(value) > size:
+                    value = self.renamer.clip(value, size - 1) + "…"
+                line(y, x, self.renamer.fit(value, size), size, attr)
+                x += size + COLUMN_GAP
         if not self.visible:
-            line(11, 5, "Searching…" if self.pending else "No matches · clear the search or adjust F6 Filters", width - 10, style("muted"))
+            line(10, left, "Searching…" if self.pending else "No matches", width, style("muted"))
         row = self.selected
-        if details:
-            line(height - 8, 2, "├" + "─" * (width - 6) + "┤", width - 4, style("border"))
-            if row:
-                line(height - 7, 4, row.title, width - 8, thread_style(row) | curses.A_BOLD)
-                line(height - 6, 4, row.cwd, width - 8, style("muted"))
-                snippet = self.snippets.get(row.id, "")
-                if self.query.strip():
-                    rank = self.ranks.get(row.id, (0, 0, 0))
-                    match = "TITLE" if rank[0] else "PROMPT" if rank[1] else "TEXT" if rank[2] else "PATH / METADATA"
-                    detail = match + " · " + (snippet or row.id)
-                else:
-                    detail = row.id + (" · Archived" if row.archived else "")
-                line(height - 5, 4, detail, width - 8, style("accent"))
-        line(bottom, 2, "╰" + "─" * (width - 6) + "╯", width - 4, style("border"))
-        if self.column_offset or len(columns) < len(self.columns):
-            hint = " Shift+←/→ scroll columns "
-            line(bottom, width - len(hint) - 5, hint, len(hint), style("muted"))
+        if row:
+            line(height - 4, left, "─" * width, width, style("border"))
+            line(height - 3, left, row.title, width, thread_style(row) | curses.A_BOLD)
+            detail = row.id + (" · Archived" if row.archived else "")
+            if self.query.strip():
+                rank = self.ranks.get(row.id, (0, 0, 0))
+                match = "TITLE" if rank[0] else "PROMPT" if rank[1] else "TEXT" if rank[2] else "METADATA"
+                detail = match + " · " + (self.snippets.get(row.id) or row.id)
+            line(height - 2, left, detail, width, style("muted"))
 
-    def place_cursor(self, screen):
+    def place_cursor(self, screen, left):
         _, width = screen.getmaxyx()
-        _, cursor = self.search_editor.viewport(width - 11)
-        screen.move(6, 6 + cursor)
+        _, cursor = self.search_editor.viewport(width - left - 8)
+        screen.move(6, left + 4 + cursor)
 
     @staticmethod
     def default_filters():
@@ -492,6 +450,10 @@ class ResumerView:
         put(window, 1, 2, title, style("accent") | curses.A_BOLD, columns - 4)
         return window, columns, put
 
+    def menu_rows(self):
+        return ["Filters", "Rename thread", "Visible columns", "Sort threads", "Reverse order",
+                "Search titles and paths only" if self.full_text else "Search full text"]
+
     def draw_modal(self, screen, style):
         height, width = screen.getmaxyx()
         if self.mode == "filters":
@@ -508,15 +470,15 @@ class ResumerView:
                 if index < 4:
                     put(window, y + 1, 3, "─" * (columns - 7), style("border"), columns - 7)
             x = 3
-            for index, label in enumerate((" Apply · F6 ", " Reset · Ctrl+L ", " Cancel · Esc ")):
+            for index, label in enumerate((" Apply ", " Reset ", " Cancel ")):
                 put(window, count - 3, x, label, style("accent") | (curses.A_REVERSE if self.choice == index + 5 else 0), len(label))
                 x += len(label) + 2
-            put(window, count - 2, 3, "↑↓ / Tab Select · Enter Open / Apply · Esc Cancel", style("muted"), columns - 7)
+            put(window, count - 2, 3, "Enter to choose", style("muted"), columns - 7)
         elif self.mode == "options":
             count = min(height - 2, 20)
             title = self.filter_rows(self.filter_draft)[self.filter_choice][0]
             window, columns, put = self.modal_window(screen, count, "Choose " + title.lower(), style)
-            put(window, 2, 2, "Type to narrow choices · ↑↓ Select · Enter Choose · Esc Back", style("muted"), columns - 5)
+            put(window, 2, 2, "Type to narrow choices · ↑↓ Select · Enter Choose", style("muted"), columns - 5)
             put(window, 3, 2, "› " + (self.option_editor.value or "Filter choices…"), style("accent"), columns - 5)
             put(window, 4, 2, "─" * (columns - 5), style("border"), columns - 5)
             rows = self.matching_options()
@@ -537,23 +499,29 @@ class ResumerView:
             put(window, 2, 2, "Includes this directory and every subfolder. Empty = all.", style("muted"), columns - 5)
             text, cursor = self.editor.viewport(columns - 9)
             put(window, 4, 2, "> " + self.renamer.fit(text, columns - 8), style("accent") | curses.A_REVERSE, columns - 5)
-            put(window, 6, 2, "Enter Choose · Esc Back · Ctrl+U Clear", style("muted"), columns - 5)
+            put(window, 6, 2, "Enter Choose", style("muted"), columns - 5)
             window.move(4, 4 + cursor)
         else:
-            rows = [("☑ " if key in self.columns else "☐ ") + title for key, (title, _, _) in COLUMNS.items()] if self.mode == "columns" else [COLUMNS[key][0] for key in SORTS]
+            if self.mode == "columns":
+                title, note = "Visible columns", "Enter to toggle · ← → to scroll columns"
+                rows = [("☑ " if key in self.columns else "☐ ") + label for key, (label, _, _) in COLUMNS.items()]
+            elif self.mode == "sort":
+                title, note = "Sort threads", "Filtered results always show the latest activity first"
+                rows = [COLUMNS[key][0] for key in SORTS]
+            else:
+                title, note, rows = "Thread options", "", self.menu_rows()
             count = min(height - 2, len(rows) + 6)
-            window, columns, put = self.modal_window(screen, count, "Visible columns" if self.mode == "columns" else "Sort threads", style)
-            note = "Space Toggle · Enter Done" if self.mode == "columns" else "Enter Choose · Esc Cancel · Relevance stays first during search"
+            window, columns, put = self.modal_window(screen, count, title, style)
             put(window, 2, 2, note, style("muted"), columns - 5)
             capacity = max(1, count - 6)
             start = max(0, self.choice - capacity + 1)
             for index, label in enumerate(rows[start:start + capacity]):
                 selected = start + index == self.choice
                 put(window, 4 + index, 3, label, style("accent" if selected else "text") | (curses.A_REVERSE if selected else 0), columns - 7)
-            put(window, count - 2, 3, "↑↓ Select · Enter / Esc Close", style("muted"), columns - 7)
+            put(window, count - 2, 3, "Enter to choose", style("muted"), columns - 7)
         window.noutrefresh()
 
-    def handle_key(self, key, page_size):
+    def handle_key(self, key):
         if self.mode == "directory":
             result = self.editor.feed(key)
             if result == "submit":
@@ -585,17 +553,13 @@ class ResumerView:
         if self.mode == "filters":
             if key == "\x1b":
                 self.mode, self.filter_draft = "", None
-            elif key == curses.KEY_F6:
-                self.apply_filters()
-            elif key == "\x0c":
-                self.filter_draft = self.default_filters()
             elif key == curses.KEY_UP:
                 self.choice = max(0, self.choice - 1)
-            elif key in (curses.KEY_DOWN, "\t"):
+            elif key == curses.KEY_DOWN:
                 self.choice = (self.choice + 1) % 8
             elif self.choice >= 5 and key in (curses.KEY_LEFT, curses.KEY_RIGHT):
                 self.choice = 5 + (self.choice - 5 + (-1 if key == curses.KEY_LEFT else 1)) % 3
-            elif key in ("\n", "\r", " ", curses.KEY_ENTER, curses.KEY_RIGHT):
+            elif key in ("\n", "\r", curses.KEY_ENTER):
                 if self.choice < 5:
                     self.open_options()
                 elif self.choice == 5:
@@ -606,69 +570,61 @@ class ResumerView:
                     self.mode, self.filter_draft = "", None
             return None
         if self.mode:
-            count = len(COLUMNS) if self.mode == "columns" else len(SORTS)
-            if key in (curses.KEY_UP, "k"):
+            count = {"menu": len(self.menu_rows()), "columns": len(COLUMNS), "sort": len(SORTS)}[self.mode]
+            if key == curses.KEY_UP:
                 self.choice = max(0, self.choice - 1)
-            elif key in (curses.KEY_DOWN, "j"):
+            elif key == curses.KEY_DOWN:
                 self.choice = min(count - 1, self.choice + 1)
-            elif key == "\x1b" or (self.mode == "columns" and key in ("\n", "\r", curses.KEY_ENTER)):
+            elif key == "\x1b":
+                if self.mode == "columns":
+                    self.save_settings()
                 self.mode = ""
-                self.save_settings()
-            elif self.mode == "columns" and key == " ":
-                column = list(COLUMNS)[self.choice]
-                if column in self.columns:
-                    if len(self.columns) > 1:
-                        self.columns.remove(column)
+            elif self.mode == "columns" and key in (curses.KEY_LEFT, curses.KEY_RIGHT):
+                delta = 1 if key == curses.KEY_RIGHT else -1
+                self.column_offset = max(0, min(len(self.columns) - 1, self.column_offset + delta))
+            elif key in ("\n", "\r", curses.KEY_ENTER):
+                if self.mode == "columns":
+                    column = list(COLUMNS)[self.choice]
+                    if column in self.columns:
+                        if len(self.columns) > 1:
+                            self.columns.remove(column)
+                    else:
+                        self.columns.append(column)
+                    self.column_offset = min(self.column_offset, len(self.columns) - 1)
+                elif self.mode == "sort":
+                    self.sort, self.mode = SORTS[self.choice], ""
+                    self.reverse = self.sort in ("updated", "created", "tokens")
+                    self.sort_visible()
+                    self.save_settings()
                 else:
-                    self.columns.append(column)
-                self.column_offset = min(self.column_offset, len(self.columns) - 1)
-            elif self.mode == "sort" and key in ("\n", "\r", curses.KEY_ENTER):
-                self.sort, self.mode = SORTS[self.choice], ""
-                self.reverse = self.sort in ("updated", "created", "tokens")
-                self.sort_visible()
-                self.save_settings()
+                    self.mode = ""
+                    if self.choice == 0:
+                        self.mode, self.choice, self.filter_draft = "filters", 0, self.current_filters()
+                    elif self.choice == 1:
+                        return "rename"
+                    elif self.choice == 2:
+                        self.mode, self.choice = "columns", 0
+                    elif self.choice == 3:
+                        self.mode, self.choice = "sort", SORTS.index(self.sort)
+                    elif self.choice == 4:
+                        self.reverse = not self.reverse
+                        self.sort_visible(self.selected.id if self.selected else None)
+                        self.save_settings()
+                    else:
+                        self.full_text = not self.full_text
+                        self.refresh(reload=False)
             return None
-        if key == curses.KEY_F4:
-            self.full_text = not self.full_text
-            self.refresh(reload=False)
-        elif key == curses.KEY_F6:
-            self.mode, self.choice, self.filter_draft = "filters", 0, self.current_filters()
-        elif key == curses.KEY_F7:
-            self.mode, self.choice = "columns", 0
-        elif key == curses.KEY_F8:
-            self.mode, self.choice = "sort", SORTS.index(self.sort)
-        elif key == curses.KEY_F9:
-            self.reverse = not self.reverse
-            self.sort_visible(self.selected.id if self.selected else None)
-            self.save_settings()
-        elif key in (curses.KEY_SLEFT, curses.KEY_SRIGHT):
-            self.column_offset = max(0, min(len(self.columns) - 1, self.column_offset + (1 if key == curses.KEY_SRIGHT else -1)))
-        elif key == curses.KEY_F5:
-            self.refresh()
+        if key == curses.KEY_RIGHT:
+            self.mode, self.choice = "menu", 0
         elif key == curses.KEY_UP:
             self.index = max(0, self.index - 1)
         elif key == curses.KEY_DOWN:
             self.index = min(max(0, len(self.visible) - 1), self.index + 1)
-        elif key == curses.KEY_HOME:
-            self.index = 0
-        elif key == curses.KEY_END:
-            self.index = max(0, len(self.visible) - 1)
-        elif key == curses.KEY_NPAGE:
-            self.index = min(max(0, len(self.visible) - 1), self.index + page_size)
-        elif key == curses.KEY_PPAGE:
-            self.index = max(0, self.index - page_size)
         elif key in ("\n", "\r", curses.KEY_ENTER) and self.selected:
             if self.pending:
                 self.status = "Search is still running · wait for the results, then press Enter"
             else:
                 return "resume"
-        elif key == "\x12":
-            return "rename"
-        elif key == "\x1b":
-            if not self.query:
-                return "quit"
-            self.query, self.search_editor = "", self.renamer.LineEditor()
-            self.queue_search()
         else:
             if self.search_editor.value != self.query:
                 self.search_editor = self.renamer.LineEditor(self.query)

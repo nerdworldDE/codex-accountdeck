@@ -67,16 +67,9 @@ class TerminalJourneyTests(unittest.TestCase):
                 wait_until(lambda: b"account-4@example.org" in transcript and b"SAVED RESETS" in transcript)
                 self.assertNotIn(b"Traceback", transcript)
                 wait_until(lambda: b"v9.0.0" in transcript)
-                os.write(master, b"\x1bOR")  # F3: Updates
-                wait_until(lambda: b"AccountDeck updates" in transcript and b"codex-accountdeck --update" in transcript)
-                os.write(master, b"\x1b[15~")  # F5: check again, even with a fresh cache
-                # Curses may redraw only the changed digit of the version.
-                cache = home / "accountdeck/update-check.json"
-                wait_until(lambda: json.loads(cache.read_text())["latest"] == "9.0.1")
-                os.write(master, b"\x1bOR")  # F3: close the dialog
-                os.write(master, b"\x1bOC")  # right: Threads
                 wait_until(lambda: b"Original thread 0" in transcript)
-                os.write(master, b"\x12")  # Ctrl+R
+                os.write(master, b"q\x1b[21~\x1bOR\x1b[15~")  # obsolete shortcuts do nothing
+                os.write(master, b"\x1bOC\x1bOC\x1bOB\r")  # Threads, options, Rename
                 wait_until(lambda: b"Rename thread" in transcript)
                 os.write(master, b"Renamed title\x1bODX\r")  # left stays in the editor
                 wait_until(lambda: title() == "Renamed titlXe")
@@ -90,14 +83,14 @@ class TerminalJourneyTests(unittest.TestCase):
                     return data["active_account_key"] == "user-1::workspace" and '"daemon", "start"' in calls
                 wait_until(switched)
                 wait_until(lambda: b"background service restarted" in transcript)
-                os.write(master, b"l")
+                os.write(master, b"\r\r")
                 wait_until(lambda: b"FAKE LOGIN READY" in transcript)
                 os.write(master, b"\r")  # answer the child process's sign-in prompt
                 wait_until(lambda: json.loads((home / "accounts/registry.json").read_text())["active_account_key"] == "user-4::workspace")
                 wait_until(lambda: b"Login successful" in transcript)
                 wait_until(lambda: (home / "commands.jsonl").read_text().count('"daemon", "start"') == 2)
                 wait_until(lambda: b"account-5@example.org" in transcript)
-                os.write(master, b"\x1b[21~")  # F10
+                os.write(master, b"\x04")  # Ctrl+D
                 wait_for_exit(process, master)
                 self.assertEqual(process.returncode, 0)
                 with sqlite3.connect(home / "state_5.sqlite") as db:
@@ -105,6 +98,8 @@ class TerminalJourneyTests(unittest.TestCase):
                 calls = [json.loads(line) for line in (home / "commands.jsonl").read_text().splitlines()]
                 self.assertIn(["switch", "user-1::workspace", "--json"], calls)
                 self.assertIn(["login"], calls)
+                self.assertNotIn(b"AccountDeck updates", transcript)
+                self.assertEqual(json.loads((home / "accountdeck/update-check.json").read_text())["latest"], "9.0.0")
                 self.assertNotIn(b"Traceback", transcript)
             finally:
                 if process.poll() is None:
@@ -140,7 +135,7 @@ class TerminalJourneyTests(unittest.TestCase):
                 self.fail("Login journey timed out:\n" + transcript[-4000:].decode(errors="replace"))
             try:
                 wait_for(b"account-4@example.org")
-                os.write(master, b"L")
+                os.write(master, b"\r\x1bOB\r")
                 wait_for(b"FAKE LOGIN READY")
                 calls = [json.loads(line) for line in (home / "commands.jsonl").read_text().splitlines()]
                 self.assertIn(["login", "--device-auth"], calls)
@@ -152,7 +147,7 @@ class TerminalJourneyTests(unittest.TestCase):
                 self.assertNotIn(["app-server", "daemon", "start"], calls)
                 os.write(master, b"\x1bOC")
                 wait_for(b"Original thread 0")
-                os.write(master, b"\x1b[21~")  # F10
+                os.write(master, b"\x03")  # Ctrl+C
                 wait_for_exit(process, master)
                 self.assertEqual(process.returncode, 0)
             finally:

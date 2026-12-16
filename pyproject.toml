@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "codex-accountdeck"
 dynamic = ["version"]
-description = "A terminal dashboard for Codex accounts, quotas and local thread search, rename and resume across accounts"
+description = "Switch Codex accounts, track quotas and saved resets, and search, rename or resume local conversations in one terminal dashboard."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"

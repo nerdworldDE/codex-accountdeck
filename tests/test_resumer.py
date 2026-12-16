@@ -34,7 +34,8 @@ def add_threads(home):
     meta = {"id": FIRST, "cwd": str(nested), "account_scoped": True,
             "creator_user_id": "user-2", "creator_account_id": "workspace", "source": "vscode"}
     rollout.write_text(json.dumps({"type": "session_meta", "payload": meta}) + "\n" +
-                       json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant",
+                       json.dumps({"type": "response_item", "timestamp": int(time.time()),
+                           "payload": {"type": "message", "role": "assistant",
                            "content": [{"type": "output_text", "text": "Only in the conversation: Wärmebild STRAẞE and quartz-falcon."}]}}) + "\n")
     with closing(sqlite3.connect(home / "state_5.sqlite")) as db, db:
         for name, kind in (("created_at", "INTEGER"), ("model", "TEXT"), ("tokens_used", "INTEGER"),
@@ -74,6 +75,64 @@ class ResumerTests(unittest.TestCase):
 
     def target(self):
         return next(row for row in self.store.load() if row.id == FIRST)
+
+    def test_metadata_changes_and_reopening_do_not_promote_a_thread(self):
+        def append(kind, stamp, **extra):
+            with self.rollout.open("a") as stream:
+                stream.write(json.dumps({"timestamp": stamp, "type": "event_msg",
+                                         "payload": {"type": kind, **extra}}) + "\n")
+
+        self.rollout.write_text("")
+        append("thread_settings_applied", 100)
+        self.assertEqual(self.target().updated, 0)
+        append("user_message", 200, message="Do something")
+        append("task_complete", "1970-01-01T00:05:00.500Z")
+        self.assertEqual(self.target().updated, 300.5)
+        with closing(sqlite3.connect(self.home / "state_5.sqlite")) as db, db:
+            db.execute("UPDATE threads SET updated_at=99999 WHERE id=?", (FIRST,))
+        append("thread_settings_applied", 500)
+        append("token_count", 700, padding="x" * 300000)
+        self.rollout.touch()
+        self.assertEqual(self.target().updated, 300.5)
+        append("exec_command_end", 800)
+        self.assertEqual(self.target().updated, 800)
+
+    def test_paginated_activity_tracks_turns_and_items_instead_of_open_time(self):
+        # A reverted thread can have a different immutable rollout ID.
+        path = self.rollout.with_name(f"rollout-{FIRST}_{SECOND}.jsonl")
+        with closing(sqlite3.connect(self.home / "state_5.sqlite")) as db, db:
+            db.execute("UPDATE threads SET rollout_path=? WHERE id=?", (str(path), FIRST))
+        with closing(sqlite3.connect(self.home / "thread_history_1.sqlite")) as history:
+            with history:
+                history.execute("CREATE TABLE thread_turns (thread_id TEXT, rollout_ordinal INTEGER, "
+                                "started_at INTEGER, completed_at INTEGER)")
+                history.execute("CREATE TABLE thread_items (thread_id TEXT, rollout_ordinal INTEGER, "
+                                "created_at_ms INTEGER, completed_at_ms INTEGER)")
+                history.executemany("INSERT INTO thread_turns VALUES (?,?,?,?)", [
+                    (FIRST, 1, 950, 960), (SECOND, 1, 100, 120), (SECOND, 2, 200, None)])
+            self.assertEqual(self.target().updated, 200)
+            with history:
+                history.execute("INSERT INTO thread_items VALUES (?,?,?,?)", (SECOND, 3, 210000, 220250))
+            self.assertEqual(self.target().updated, 220.25)
+            with history:
+                history.execute("UPDATE thread_turns SET completed_at=240 WHERE rollout_ordinal=2")
+            self.assertEqual(self.target().updated, 240)
+            with closing(sqlite3.connect(self.home / "state_5.sqlite")) as db, db:
+                db.execute("UPDATE threads SET updated_at=99999 WHERE id=?", (FIRST,))
+            self.assertEqual(self.target().updated, 240)
+
+    def test_filter_results_use_activity_even_with_saved_alphabetical_sort(self):
+        view = ResumerView(self.home, load_renamer(PROJECT))
+        self.addCleanup(view.close)
+        view.sort, view.reverse = "title", False
+        view.visible = [SavedThread("a", "Alpha"), SavedThread("b", "Beta", updated=2),
+                        SavedThread("c", "Charlie", updated=3)]
+        view.source = "cli"
+        view.sort_visible()
+        self.assertEqual([row.id for row in view.visible], ["c", "b", "a"])
+        view.source = ""
+        view.sort_visible()
+        self.assertEqual([row.id for row in view.visible], ["a", "b", "c"])
 
     def test_working_state_tracks_latest_turn_and_ignores_stale_turns(self):
         target = self.target()
@@ -116,7 +175,7 @@ class ResumerTests(unittest.TestCase):
         def draw(now):
             line = Mock()
             with patch("hub_resumer.time.monotonic", return_value=now):
-                view.draw(screen, line, lambda name: 0, lambda row: 0)
+                view.draw(screen, line, lambda name: 0, lambda row: 0, 38, True)
             return {(y, x): text for (y, x, text, *_), _kwargs in line.call_args_list}
 
         def event(kind, now):
@@ -128,13 +187,12 @@ class ResumerTests(unittest.TestCase):
 
         event("task_started", 1)
         cells = draw(1)
-        self.assertEqual(cells[9, 5], "RUN")
-        self.assertEqual(cells[11, 6], "⠋")
-        self.assertNotIn((12, 6), cells)
-        view.handle_key(curses.KEY_SRIGHT, 5)
-        self.assertEqual(draw(1.1)[11, 6], "⠙")
+        self.assertEqual(cells[8, 38], "RUN")
+        self.assertEqual(cells[10, 39], "⠋")
+        self.assertNotIn((11, 39), cells)
+        self.assertEqual(draw(1.1)[10, 39], "⠙")
         event("turn_aborted", 2)
-        self.assertNotIn((11, 6), draw(2))
+        self.assertNotIn((10, 39), draw(2))
 
     def test_discovery_has_no_active_login_or_recent_page_filter(self):
         with closing(sqlite3.connect(self.home / "state_5.sqlite")) as db, db:
@@ -161,8 +219,7 @@ class ResumerTests(unittest.TestCase):
             view.close()
 
     def test_search_finds_conversation_only_text_and_unicode_and_phrases(self):
-        # Randomized fixture paths can also contain short queries like "qu".
-        rows = [replace(row, cwd="") for row in self.store.load()]
+        rows = self.store.load()
         self.assertEqual(self.store.update_index(rows), 0)
         reopened = ThreadStore(self.home)
         with patch.object(reopened, "content_parts", side_effect=AssertionError("A search read the transcript")):
@@ -174,7 +231,7 @@ class ResumerTests(unittest.TestCase):
         self.assertEqual(matches, [])
         self.assertEqual((self.home / "accountdeck/thread-search.sqlite").stat().st_mode & 0o777, 0o600)
 
-    def test_title_prompt_and_text_rank_before_recency_and_migrate_the_cache(self):
+    def test_recency_beats_match_source_and_sort_preferences_and_migrates_cache(self):
         cache = self.home / "accountdeck/thread-search.sqlite"
         cache.parent.mkdir()
         with closing(sqlite3.connect(cache)) as db, db:
@@ -190,7 +247,7 @@ class ResumerTests(unittest.TestCase):
             rows.append(SavedThread(id=f"rank-{index}", title=title, path=str(path), updated=index * 100))
         metadata = SavedThread(id="metadata", title="Metadata only", cwd="/calibration", updated=9999)
         records = [metadata, *reversed(rows)]
-        expected = [row.id for row in rows] + [metadata.id]
+        expected = ["rank-2", "rank-1", "rank-0"]
         self.store.update_index(records)
         for _ in range(2):  # Refreshing the index retains cached text and its rank.
             result = self.store.search(records, "calibration", self.accounts)
@@ -205,11 +262,14 @@ class ResumerTests(unittest.TestCase):
             view.refresh(self.accounts, reload=False)
             view.sort, view.reverse = "title", False
             for char in "calibration":
-                view.handle_key(char, 5)
+                view.handle_key(char)
             wait_for_view(view)
             self.assertEqual([row.id for row in view.visible], expected)
             self.assertEqual(view.selected.id, expected[0])
-            view.handle_key(curses.KEY_F9, 5)
+            view.handle_key(curses.KEY_RIGHT)
+            view.choice = 4
+            view.handle_key("\n")
+            self.assertTrue(view.reverse)
             self.assertEqual([row.id for row in view.visible], expected)
         finally:
             view.close()
@@ -220,20 +280,20 @@ class ResumerTests(unittest.TestCase):
             view.refresh(self.accounts)
             wait_for_view(view)
             for char in "qrfcstjk[]/":
-                view.handle_key(char, 5)
+                view.handle_key(char)
             self.assertEqual(view.query, "qrfcstjk[]/")
             self.assertFalse(view.mode)
             wait_for_view(view)
             self.assertEqual(view.visible, [])
-            view.handle_key("\x15", 5)
+            for _ in view.query:
+                view.handle_key("\x7f")
             wait_for_view(view)
             self.assertEqual(view.query, "")
             self.assertEqual(len(view.visible), 4)
-            self.assertEqual(view.handle_key("\x1b", 5), "quit")
         finally:
             view.close()
 
-    def test_long_directory_filter_keeps_the_folder_and_subfolder_hint_visible(self):
+    def test_directory_filter_stays_effective_without_displaying_paths(self):
         view = ResumerView(self.home, load_renamer(PROJECT))
         screen = Mock()
         view.directory = "/var/folders/" + "temporary-profile-" * 8 + "/projects/luna"
@@ -241,12 +301,11 @@ class ResumerTests(unittest.TestCase):
             for width in (76, 80, 110):
                 screen.getmaxyx.return_value = (30, width)
                 line = Mock()
-                view.draw(screen, line, lambda name: 0, lambda row: 0)
-                summary = next(call.args for call in line.call_args_list if call.args[:2] == (7, 5))
-                displayed = view.renamer.clip(summary[2], summary[3])
-                self.assertIn("luna", displayed)
-                self.assertIn("(+ subfolders)", displayed)
-                self.assertIn("…", displayed)
+                view.draw(screen, line, lambda name: 0, lambda row: 0, 38, True)
+                text = " ".join(call.args[2] for call in line.call_args_list)
+                self.assertIn("Filters (1)", text)
+                self.assertNotIn("luna", text)
+                self.assertNotIn("DIRECTORY", text)
         finally:
             view.close()
 
@@ -263,7 +322,7 @@ class ResumerTests(unittest.TestCase):
                 view.refresh(self.accounts)
                 self.assertTrue(started.wait(timeout=2))
                 for char in "quartz-falcon":
-                    view.handle_key(char, 5)
+                    view.handle_key(char)
                 release.set()
                 wait_for_view(view)
             self.assertEqual([row.id for row in view.visible], [FIRST])
@@ -277,20 +336,25 @@ class ResumerTests(unittest.TestCase):
             view.refresh(self.accounts)
             wait_for_view(view)
             for apply in (False, True):
-                view.handle_key(curses.KEY_F6, 5)
-                view.handle_key(curses.KEY_DOWN, 5)
-                view.handle_key("\n", 5)
+                view.handle_key(curses.KEY_RIGHT)
+                view.handle_key("\n")
+                view.handle_key(curses.KEY_DOWN)
+                view.handle_key("\n")
                 self.assertEqual(view.mode, "options")
-                view.handle_key(curses.KEY_DOWN, 5)
-                view.handle_key("\n", 5)
+                view.handle_key(curses.KEY_DOWN)
+                view.handle_key("\n")
                 self.assertEqual(view.archive, "active")
-                view.handle_key(curses.KEY_F6 if apply else "\x1b", 5)
+                view.choice = 5
+                view.handle_key("\n" if apply else "\x1b")
                 wait_for_view(view)
                 self.assertEqual(view.archive, "all" if apply else "active")
                 self.assertEqual(len(view.visible), 5 if apply else 4)
-            view.handle_key(curses.KEY_F6, 5)
-            view.handle_key("\x0c", 5)
-            view.handle_key(curses.KEY_F6, 5)
+            view.handle_key(curses.KEY_RIGHT)
+            view.handle_key("\n")
+            view.choice = 6
+            view.handle_key("\n")
+            view.choice = 5
+            view.handle_key("\n")
             wait_for_view(view)
             self.assertEqual(view.archive, "active")
         finally:
@@ -303,6 +367,7 @@ class ResumerTests(unittest.TestCase):
         view = ResumerView(self.home, load_renamer(PROJECT))
         try:
             self.assertNotIn("account", view.columns)
+            self.assertNotIn("cwd", view.columns)
             view.columns.append("account")
             view.save_settings()
             restored = ResumerView(self.home, load_renamer(PROJECT))
@@ -311,23 +376,62 @@ class ResumerTests(unittest.TestCase):
         finally:
             view.close()
 
-    def test_search_reads_paginated_messages_and_tool_outputs_without_original_rollout(self):
+    def test_search_excludes_hidden_fields_and_legacy_tool_traffic(self):
+        technical = [
+            ("event_msg", {"type": "exec_command_end", "aggregated_output": "AccountDeck"}),
+            ("event_msg", {"type": "mcp_tool_call_end", "result": {"text": "AccountDeck"}}),
+            ("response_item", {"type": "function_call", "arguments": "AccountDeck"}),
+            ("response_item", {"type": "function_call_output", "output": "AccountDeck"}),
+            ("response_item", {"type": "custom_tool_call", "input": "AccountDeck"}),
+            ("response_item", {"type": "message", "role": "developer", "content": "AccountDeck"}),
+        ]
+        with self.rollout.open("a") as stream:
+            for kind, payload in technical:
+                stream.write(json.dumps({"type": kind, "payload": payload}) + "\n")
+        account = dict(self.accounts[0], alias="AccountDeck")
+        row = replace(self.target(), id="accountdeck-id", cwd="/work/accountdeck", model="accountdeck-model",
+                      user_id="user-0", account_id="workspace", source="accountdeck-source")
+        self.store.update_index([row])
+        for query in ("Accountdeck", "Door accountdeck", "deck", "cc"):
+            self.assertEqual(self.store.search([row], query, [account])[0], [], query)
+        self.assertEqual(self.store.search([row], "Accountdeck", [account], full_text=False)[0], [row])
+        titled = replace(row, title="Codex AccountDeck")
+        self.assertEqual(self.store.search([titled], "accountdeck", [account])[0], [titled])
+
+    def test_old_tool_hits_are_hidden_before_and_during_reindexing(self):
+        records = [self.target(), replace(self.target(), id="second")]
+        with patch.object(self.store, "fingerprint", return_value="[3,[],[],[]]"), \
+                patch.object(self.store, "content_parts", return_value=("", "tool-output-needle")):
+            self.store.update_index(records)
+        for record in records:
+            for query in ("tool-output-needle", "ut"):
+                self.assertEqual(self.store.search(records, query, self.accounts)[0], [])
+            self.assertEqual(self.store.excerpt(record.id, "tool", False), "")
+            self.store.update_index([record])
+            self.assertEqual(self.store.search([record], "quartz-falcon", self.accounts)[0], [record])
+        self.assertEqual(self.store.search(records, "tool-output-needle", self.accounts)[0], [])
+
+    def test_search_reads_only_paginated_messages_without_original_rollout(self):
         with closing(sqlite3.connect(self.home / "thread_history_1.sqlite")) as db, db:
             db.execute("CREATE TABLE thread_items (thread_id TEXT, rollout_ordinal INTEGER, item_json TEXT)")
             db.executemany("INSERT INTO thread_items VALUES (?,?,?)", [
                 (FIRST, 1, json.dumps({"type": "userMessage", "content": [{"type": "text", "text": "paginated-user-needle"}]})),
                 (FIRST, 2, json.dumps({"type": "agentMessage", "text": "paginated-answer-needle"})),
                 (FIRST, 3, json.dumps({"type": "commandExecution", "command": "diagnostic-command", "aggregatedOutput": "tool-output-needle"})),
+                (FIRST, 4, json.dumps({"type": "fileChange", "changes": [{"diff": "patch-needle"}]})),
+                (FIRST, 5, json.dumps({"type": "mcpToolCall", "result": {"text": "tool-result-needle"}})),
             ])
         self.rollout.unlink()
         records = [self.target()]
         self.assertEqual(self.store.update_index(records), 0)
-        for query in ("paginated-user-needle", "paginated-answer-needle", "tool-output-needle"):
+        for query in ("paginated-user-needle", "paginated-answer-needle"):
             matches, _ = self.store.search(records, query, self.accounts)
             self.assertEqual([row.id for row in matches], [FIRST])
+        for query in ("tool-output-needle", "diagnostic-command", "patch-needle", "tool-result-needle"):
+            self.assertEqual(self.store.search(records, query, self.accounts)[0], [], query)
         with closing(sqlite3.connect(self.home / "thread_history_1.sqlite")) as db, db:
             db.execute("INSERT INTO thread_items VALUES (?,?,?)", (
-                FIRST, 4, json.dumps({"type": "agentMessage", "text": "new-paginated-message"})))
+                FIRST, 6, json.dumps({"type": "agentMessage", "text": "new-paginated-message"})))
         self.store.update_index(records)
         self.assertEqual(self.store.search(records, "new-paginated-message", self.accounts)[0], records)
 
@@ -401,27 +505,32 @@ class ResumerTests(unittest.TestCase):
             view.refresh(self.accounts)
             wait_for_view(view)
             self.assertEqual([row.id for row in view.visible], [SECOND])
-            view.handle_key(curses.KEY_F7, 8)
+            view.handle_key(curses.KEY_RIGHT)
+            view.choice = 2
+            view.handle_key("\n")
             view.choice = list(__import__("hub_resumer").COLUMNS).index("model")
-            view.handle_key(" ", 8)
-            view.handle_key("\n", 8)
+            view.handle_key("\n")
+            view.handle_key("\x1b")
             self.assertIn("model", view.columns)
-            view.handle_key(curses.KEY_F8, 8)
+            view.handle_key(curses.KEY_RIGHT)
+            view.choice = 3
+            view.handle_key("\n")
             view.choice = 2  # title
-            view.handle_key("\n", 8)
+            view.handle_key("\n")
             self.assertEqual(view.sort, "title")
             restored = ResumerView(self.home, renamer)
             self.assertEqual(restored.columns, view.columns)
             self.assertEqual(restored.sort, "title")
             restored.columns = list(__import__("hub_resumer").COLUMNS)
-            for _ in range(5):
-                restored.handle_key(curses.KEY_SRIGHT, 8)
+            restored.mode = "columns"
+            for _ in range(4):
+                restored.handle_key(curses.KEY_RIGHT)
             self.assertIn("model", [key for key, _ in restored.layout(74)])
             restored.close()
         finally:
             view.close()
 
-    def test_two_tabs_resume_restore_terminal_without_switching_login(self):
+    def test_split_view_resume_restore_terminal_without_switching_login(self):
         args = argparse.Namespace(codex_home=self.home, renamer=False, resumer=False, limit=200,
                                   codex_bin=str(self.fake), auth_bin=str(self.fake), offline=False,
                                   warning_days=7, interval=180)
@@ -430,19 +539,20 @@ class ResumerTests(unittest.TestCase):
         app.screen.getmaxyx.return_value = (24, 80)
         app.reload_local()
         try:
-            app.handle_key(curses.KEY_F2)
+            app.resumer.refresh(app.accounts)
+            app.handle_key(curses.KEY_RIGHT)
             wait_for_view(app.resumer)
-            self.assertEqual(app.tab, "threads")
+            self.assertEqual(app.focus, "threads")
             self.assertEqual(app.resumer.selected.id, FIRST)
             self.assertNotIn("account", app.resumer.columns)
             app.handle_key(curses.KEY_LEFT)
-            self.assertEqual(app.tab, "accounts")
+            self.assertEqual(app.focus, "accounts")
             app.handle_key(curses.KEY_LEFT)
-            self.assertEqual(app.tab, "threads")
-            app.handle_key(curses.KEY_RIGHT)
-            self.assertEqual(app.tab, "accounts")
+            self.assertEqual(app.focus, "accounts")
             app.handle_key("\t")
-            self.assertEqual(app.tab, "threads")
+            self.assertEqual(app.focus, "accounts")
+            app.handle_key(curses.KEY_RIGHT)
+            self.assertEqual(app.focus, "threads")
             with patch.multiple("codex_hub.curses", def_prog_mode=Mock(), endwin=Mock(),
                                 reset_prog_mode=Mock(), flushinp=Mock()), \
                     patch.object(app, "refresh"), patch.object(app, "check_daemon"), patch("sys.stdout", new=__import__("io").StringIO()):
@@ -455,7 +565,7 @@ class ResumerTests(unittest.TestCase):
         finally:
             app.close()
 
-    def test_control_r_renames_the_selected_thread_in_the_combined_view(self):
+    def test_thread_menu_renames_the_selected_thread_in_the_combined_view(self):
         args = argparse.Namespace(codex_home=self.home, renamer=True, limit=1,
                                   codex_bin=str(self.fake), auth_bin=str(self.fake), offline=True,
                                   warning_days=7, interval=180)
@@ -463,14 +573,18 @@ class ResumerTests(unittest.TestCase):
         app.screen = Mock()
         app.screen.getmaxyx.return_value = (24, 80)
         try:
-            app.set_tab(app.tab)
+            app.resumer.refresh(app.accounts)
             wait_for_view(app.resumer)
             self.assertEqual(len(app.resumer.visible), 4)  # No legacy renamer page limit.
             app.handle_key("\x12")
+            self.assertFalse(app.threads.mode)
+            app.handle_key(curses.KEY_RIGHT)
+            app.handle_key(curses.KEY_DOWN)
+            app.handle_key("\n")
             self.assertEqual(app.threads.mode, "rename")
             for key in [*"Door fixed", curses.KEY_LEFT, "X", "\n"]:
                 app.handle_key(key)
-            self.assertEqual(app.tab, "threads")
+            self.assertEqual(app.focus, "threads")
             app.threads.pending.result(timeout=3)
             app.finish_thread_actions()
             wait_for_view(app.resumer)

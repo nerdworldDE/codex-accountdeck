@@ -8,7 +8,7 @@ Codex CLI 0.168.0 introduced account filtering for new local threads in the hist
 
 The PR enables `currentAccountOnly` for TUI history discovery. For scoped threads, each recorded creator user/account ID must match the active login; sharing a workspace ID alone is not sufficient. Threads from before the change, or without creator IDs, remain shared. This is documented discovery behavior, rather than evidence that the conversations were deleted. The [version-matched app-server reference](https://github.com/openai/codex/blob/rust-v0.169.0/codex-rs/app-server/README.md#local-history-by-account) also states that direct access by thread ID remains available.
 
-AccountDeck discovers local thread metadata independently of the native account filter. Its Threads tab searches titles first, then user prompts and other conversation text, and launches the selected thread by ID with the current login. It does not switch accounts during resume or change Codex's account-scope settings.
+AccountDeck discovers local thread metadata independently of the native account filter. Its Threads pane searches titles, user prompts and other conversation text. It shows recent activity first and launches the selected thread by ID with the current login. It does not switch accounts during resume or change Codex's account-scope settings.
 
 ## Reports from other users
 

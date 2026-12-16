@@ -2,9 +2,7 @@
 
 # 🃏 Codex AccountDeck
 
-**All your Codex accounts. One terminal.**
-
-Switch accounts, watch your quotas, catch expiring resets, and find, rename or resume local threads hidden after an account switch.
+Manage Codex accounts and resume local conversations side by side in your terminal.
 
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![macOS / Linux / WSL](https://img.shields.io/badge/macOS_%2F_Linux_%2F_WSL-supported-7dd3fc?style=flat-square)
@@ -13,39 +11,30 @@ Switch accounts, watch your quotas, catch expiring resets, and find, rename or r
 
 </div>
 
-**Accounts · quotas and saved resets**
+![Codex AccountDeck demo showing four accounts with remaining quotas and saved resets beside eight local threads](docs/screenshots/dashboard.png)
 
-![Accounts tab with quota bars, colored reset expiries, and the Redeem shortcut](docs/screenshots/accounts-redeem.png)
+*Try this dashboard with `codex-accountdeck --demo`. All accounts and conversations shown here are fictional.*
 
-**Threads · search across local projects**
+## ✨ What you can do
 
-![Threads tab filtered by the word local, with two matches and a matching prompt excerpt](docs/screenshots/threads-live-search.png)
+- **Switch accounts.** Select an account on the left and press **Enter**. The background marks your active login, even when you move the selection elsewhere.
+- **Check remaining capacity.** Each account shows its five-hour and weekly limits, when they renew and when the next saved reset expires. Open the active account to sign in or redeem a reset.
+- **Find a conversation.** Search titles, your messages and Codex replies across local accounts. The latest activity appears first. Opening a thread leaves its timestamp unchanged.
+- **Resume or rename a thread.** Press **Enter** on the right to continue in the original project directory with the current login. Use **Filters & more** to rename a thread or narrow the list.
 
-Both views use fictional accounts and conversations from the interactive demo.
-
-## ✨ Your accounts at a glance
-
-- **📊 Quotas:** stacked 5h and weekly bars with remaining capacity and renewal times.
-- **⏳ Resets:** saved reset credits, colored expiry warnings, and redemption from the selected account.
-- **🔀 Switching:** select an account with the arrow keys; Enter switches and restarts the Codex daemon.
-- **🧵 Threads:** press **F2** to browse all local threads with their familiar CLI colors. Type to search, **Enter** to resume, or **Ctrl+R** to rename.
-- **🔎 Find conversations:** title matches appear first, followed by user prompts and other conversation text. Filter projects including subfolders, status, source and more.
-
-Saved limits appear immediately; live data loads in the background. Four accounts fit in **80 × 24**. Larger lists scroll, and larger terminals show more detail.
+Four accounts fit in an **80 × 24** terminal. AccountDeck refreshes limits, server status and the local thread index in the background.
 
 ## 🧭 Missing threads after switching accounts?
 
-**Since Codex CLI 0.168.0, new local threads are filtered by the signed-in ChatGPT account in the native history and resume pickers.** If you use multiple accounts on the same computer, switching accounts can make threads disappear from the overview, so you can no longer select them there to resume. This account-scoped discovery was introduced in [OpenAI's 0.168.0 release notes](https://github.com/openai/codex/releases/tag/rust-v0.168.0).
+[Codex CLI 0.168.0](https://github.com/openai/codex/releases/tag/rust-v0.168.0) introduced account-based filtering for new local conversations. A thread can disappear from the native history picker after a switch and still be on your machine.
 
-The conversations can still exist locally: the [official app-server documentation](https://github.com/openai/codex/blob/rust-v0.169.0/codex-rs/app-server/README.md#local-history-by-account) says direct access by thread ID remains available. AccountDeck reads your local thread metadata across accounts, lets you search by title, prompts and conversation text, and resumes the selected thread in its original directory using your current login.
-
-Other users report the same CLI symptom and related Desktop problems after account switching. See [verified sources and community reports](docs/thread-visibility.md) for the distinction between account-filtered CLI history and missing Desktop project organization.
+AccountDeck searches the local history across logins and [resumes the selected thread by ID](https://github.com/openai/codex/blob/rust-v0.169.0/codex-rs/app-server/README.md#local-history-by-account). It keeps your current login and leaves Codex’s history settings unchanged. [Read more about thread visibility](docs/thread-visibility.md).
 
 ## 🚀 Quick start
 
 You need **Python 3.10+ with `curses`**, the [Codex CLI](https://github.com/openai/codex), and [Codex-Auth](https://github.com/Loongphy/codex-auth) on your `PATH`. Tested on Linux/WSL and macOS, including automated terminal tests. The thread renamer is bundled.
 
-**1.5.0** adds a live spinner for working sessions in the Threads tab and a release check under **F3**. Existing Homebrew users can update with `brew update` followed by `brew upgrade nerdworldDE/tap/codex-accountdeck`.
+Existing Homebrew users can update with `brew update` followed by `brew upgrade nerdworldDE/tap/codex-accountdeck`.
 
 ### Homebrew
 
@@ -63,7 +52,7 @@ npm install -g --allow-git=root git+https://github.com/nerdworldDE/codex-account
 codex-accountdeck
 ```
 
-This installs the bundled Python application, with no Node runtime dependencies or install scripts. Python 3.10+ with `curses` must already be available as `python3`. The package has not been published to the npm registry; use the GitHub URL above.
+This installs the bundled Python application, with no Node runtime dependencies or install scripts. Python 3.10+ with `curses` must already be available as `python3`. Use the GitHub URL above to install with npm.
 
 ### Python · pipx / uv
 
@@ -92,9 +81,9 @@ If the Codex command-line tools are not installed yet:
 npm install -g @openai/codex @loongphy/codex-auth
 ```
 
-No accounts yet? Press **`l`** to sign in through your browser, or **`L`** for a device code. AccountDeck returns to the overview after login and restarts the background service.
+No accounts yet? Press **Enter** in Accounts and choose browser or device-code login. After login, AccountDeck restarts the background service and refreshes the dashboard automatically.
 
-## 🎭 Screenshot demo
+## 🎭 Try the demo
 
 ```bash
 codex-accountdeck --demo             # Four fictional accounts and simulated quotas
@@ -103,62 +92,46 @@ codex-accountdeck --demo --threads   # Search, resume and rename nine example co
 
 The **DEMO · FICTIONAL DATA** badge stays visible. Work, Personal, Studio and Lab have different quotas, reset counts and expiry colors. The example conversations cover multiple projects and subfolders, with one archived conversation for the status filter.
 
-Both tabs are interactive. Account switching, reset redemption, and daemon actions are simulated. `l` / `L` adds another fictional account. Enter in Threads opens the example conversation and Enter again returns to AccountDeck. Press **Ctrl+R** to rename the selected thread. Type **`shutter`** to find a match inside the thermal camera conversation.
+Switching accounts, spending a reset, signing in and restarting the service are simulated. Choose Login from the active account to add another fictional account. Try typing `shutter` in Threads to find a match inside the thermal camera conversation. Press **Enter** to read the conversation and **Enter** again to return.
 
 Demo mode always uses a fresh temporary data directory, even when `CODEX_HOME` or `--codex-home` points at your real installation. It reads no real accounts or conversations, sends no usage requests, and starts no Codex/Auth subprocesses. Data and view changes disappear when the demo exits. No installed Codex CLI or Codex-Auth is needed for the demo.
 
-## ⌨️ Make yourself at home
+## ⌨️ Using the dashboard
 
-| Key | Accounts · F1 | Threads · F2 |
+| Key | Accounts | Threads |
 | :--- | :--- | :--- |
-| **F1 / F2** | Open Accounts | Open Threads |
-| **F3** | Show available updates | Show available updates |
-| **← / → / Tab** | Switch tabs | Switch tabs |
-| **↑ / ↓, PgUp / PgDn** | Select account | Select thread |
-| **Enter** | Switch account + restart daemon | Resume selected thread |
-| **Ctrl+R** | — | Rename selected thread |
-| **Type text** | Account shortcuts below | Search immediately; no dialog or Enter needed |
-| **Ctrl+U / Backspace** | — | Clear / edit the search |
-| **`x`** | Choose a saved reset to redeem | Ordinary search text |
-| **F4** | — | Toggle full text / titles and paths |
-| **`r` / F5** | Refresh limits and resets | F5: reload all local threads |
-| **F6** | — | Open filters: directory, status, login, source and side chats |
-| **F7** | — | Choose visible columns |
-| **F8 / F9** | — | Choose sort column / reverse order within relevance groups |
-| **Shift+← / Shift+→** | — | Scroll extra columns horizontally |
-| **`l` / `L`, `d`** | Browser / device-code login; restart daemon | These letters are ordinary search text |
-| **Esc / F10** | Quit | Clear search, then quit / F10: quit directly |
+| **↑ / ↓** | Select an account | Select a thread |
+| **→** | Move to Threads | Open Filters & more |
+| **←** | Stay in Accounts | Return to Accounts |
+| **Enter** | Activate the selection or open the active account's menu | Resume the selected thread |
+| **Esc** | Close the current menu or exit the dashboard | Close the current menu or exit the dashboard |
 
-In rename and directory fields, arrow keys move the cursor. Empty rename submissions cancel. In the live search, **Ctrl+A / Ctrl+E** move to the start/end and **Ctrl+B / Ctrl+F** move the cursor. **Ctrl+C during login** returns to the TUI.
+Activating an account restarts the Codex daemon in the background. Press **Enter** again on the active account to see login details, sign in with a browser or device code, or redeem a reset. During external login, **Ctrl+C** cancels the login and returns to the dashboard.
 
 ### Redeem a saved reset
 
-Select an account and press **`x`**. Use **↑ / ↓** to choose a credit by its title and expiry, then press **`y`** to spend it. **Esc** cancels. After the request, AccountDeck refreshes the account's limits and saved resets. You can redeem on an inactive account while keeping your current login. ChatGPT checks whether the selected credit can be used.
+Open the active account's menu and choose **Redeem saved reset**. Select a credit by title and expiry, then press **Enter** to review. The confirmation starts on **Cancel**. Move right to **Redeem now** and press **Enter** to spend the credit. AccountDeck verifies the credit before redemption and refreshes the balances afterwards.
+
+🟢 More than 7 days left · 🟠 Within 7 days · 🔴 Within 1 day
 
 ### Find and resume a conversation
 
-The Threads tab reads local Codex metadata directly and lists every matching thread, including conversations hidden by Codex's account-scoped history filter. The **RUN** column stays on the left and shows a spinner while Codex is working. AccountDeck checks visible threads once a second and ignores unfinished turns after 24 hours without activity. The default table also shows last activity, title and directory. Login details remain optional. Subagents and attached side chats are hidden initially; F6 can include them for discovery, while their parent conversation is the resumable entry.
+The **RUN** column shows a spinner while Codex is working. AccountDeck checks visible threads once a second and ignores unfinished turns after 24 hours without activity. Activity and title are visible by default. Activity comes from recorded turns, messages and tool actions. Opening a conversation leaves its position unchanged. A dash means no action timestamp is available. Directories stay hidden in the list and preview.
 
-1. Press **F2** and start typing. Search covers titles, paths, IDs, models, login labels, user/assistant messages and textual tool output. Results prioritize **titles → user prompts → other conversation text → remaining metadata**. More matching terms in a higher-priority field come first; the chosen sort breaks ties. Words can match different parts of a conversation; quote an exact phrase. **Ctrl+U** clears the query, **F4** toggles full text.
-2. Press **F6** to open the filter panel. Choose a field with **Enter**, then select a visible option; type to narrow the choices. Directory choices include subfolders, and you can enter a custom path. **F6 / Apply** applies the panel, **Esc / Cancel** discards changes, and **Ctrl+L / Reset** restores defaults. Filters combine with the text query.
-3. Press **F7** to choose columns: activity, title, directory, optional login, creation time, model, tokens, source, archive status and thread ID. **F8** selects sorting, **F9** reverses it, and **Shift+← / Shift+→** scroll columns on narrow terminals. Column and sort choices survive restarts.
-4. Press **Enter** to run `codex --cd <original-directory> resume -- <thread-id>` in the current terminal, using the **current login**. Resume never switches accounts or restarts their daemon. An archived thread is restored first. Exiting Codex returns to AccountDeck. **Ctrl+R** renames the selected thread within this same view.
+1. Press **→** to focus Threads and start typing. The default search covers titles, your messages and Codex replies. Commands, tool output, file changes and metadata are excluded unless quoted in a message. Search and filter results show the latest activity first. For equal timestamps, matches in titles take priority, followed by your messages and Codex replies. Quote an exact phrase or use Backspace to edit the query.
+2. Press **→** again to open **Filters & more**. Choose **Filters** to narrow results by directory, status, login, source or side chats. Type to narrow choices or enter a custom path. Directory filters include subfolders. Choose **Apply** to use the filters together, **Reset** to restore defaults or **Esc** to discard changes. Subagents and side chats are hidden initially. Resume their parent conversation.
+3. The same menu lets you rename the selected thread, switch between conversation search and **Titles & paths**, choose columns, sort and reverse the order. Under **Visible columns**, use **Enter** to toggle a column, **← / →** to scroll columns and **Esc** to finish. Column and sort choices survive restarts. Your chosen sort applies to the unfiltered list.
+4. Press **Enter** on a thread to run `codex --cd <original-directory> resume -- <thread-id>` with the **current login**. Resume keeps the account and daemon unchanged. An archived thread is restored first. Exiting Codex returns to AccountDeck.
 
-At startup, AccountDeck checks all local threads in the background, including archived ones. Typing filters titles and metadata immediately and searches text already in the index as new entries are added. The index survives restarts in `$CODEX_HOME/accountdeck/thread-search.sqlite`. Refreshes reuse unchanged transcripts. On SQLite builds without FTS5 trigram support, full text search scans the cached text.
+At startup, AccountDeck checks all local threads in the background, including archived ones. Typing filters titles immediately and searches indexed messages as the background scan progresses. Older indexes that included tool output are rebuilt automatically. The index survives restarts in `$CODEX_HOME/accountdeck/thread-search.sqlite`. Refreshes reuse unchanged transcripts. On SQLite builds without FTS5 trigram support, full text search scans the cached text.
 
 The cache contains conversation text and stays local with private file permissions. Thread discovery and search run locally. Older installations without a metadata database are discovered recursively from their rollout directories.
 
 The original login does not need to be saved. If the project directory no longer exists, Threads shows a clear error. Offline mode allows local renaming and resuming active threads; archive restoration requires leaving offline mode.
 
-🟢 More than 7 days left · 🟠 Within 7 days · 🔴 Within 1 day
-
 ## ⬆️ Updates
 
-AccountDeck checks for a stable GitHub release in the background at startup. The result is cached for 24 hours. **F3** shows the installed and latest versions, and **F5** inside that dialog checks again. Use `--no-update-check` to skip automatic checks. Offline and demo modes skip version checks entirely.
-
-![Update dialog with the installed version, a simulated newer release, and the update command](docs/screenshots/updates.png)
-
-*Example with a simulated release check.*
+The header shows the installed version and whether a newer stable GitHub release is available. AccountDeck checks in the background and caches successful results for 24 hours. Use `--no-update-check` to skip automatic checks. Offline and demo modes skip version checks entirely.
 
 ```bash
 codex-accountdeck --check-update
@@ -170,7 +143,7 @@ codex-accountdeck --update
 ## ⚙️ A few useful options
 
 ```bash
-codex-accountdeck --threads          # Open the combined Threads tab
+codex-accountdeck --threads          # Focus the Threads pane
 codex-accountdeck --threads --directory ~/projects/luna  # Include subfolders
 codex-accountdeck --offline          # Saved quotas; no account/daemon actions
 codex-accountdeck --warning-days 10  # Warn earlier about expiring resets
@@ -178,7 +151,7 @@ codex-accountdeck --interval 60      # Refresh every minute
 codex-accountdeck --help             # All options
 ```
 
-`--renamer` and `--resumer` remain aliases for opening Threads. `CODEX_HOME` and `--codex-home` select the Codex data directory. Refresh defaults to **3 minutes**. Offline mode still allows local thread renaming.
+`--renamer` and `--resumer` remain aliases for focusing Threads. `CODEX_HOME` and `--codex-home` select the Codex data directory. Refresh defaults to **3 minutes**. Offline mode still allows local thread renaming.
 
 Optional source-checkout shortcuts: `python3 install_hub.py --shortcuts` adds `sw`/`ws`/`sww` for Accounts and `cr`/`cn` for Threads. It backs up `~/.profile` first. Reload with `. ~/.profile`. Normal installation leaves your shell configuration alone.
 
@@ -186,7 +159,7 @@ Optional source-checkout shortcuts: `python3 install_hub.py --shortcuts` adds `s
 
 AccountDeck reads your local Codex-Auth account registry. Usage and confirmed reset requests send the selected account's access token directly to ChatGPT. Redirects are blocked. Account switching and login are delegated to Codex-Auth. Thread renaming uses local metadata, with a local app-server fallback.
 
-**No model calls, telemetry, or token logging.** The version check queries the public GitHub release metadata without account data or credentials. Redeeming a reset requires confirmation in Accounts. `CACHED` and `NEEDS ATTENTION` distinguish saved values and failed refreshes from live data. ChatGPT's usage/reset endpoints are internal and can change.
+**No model calls, telemetry, or token logging.** The version check queries the public GitHub release metadata without account data or credentials. Redeeming a reset requires confirmation in Accounts. An exclamation mark flags a failed refresh. Select the affected account to see the error. ChatGPT's usage/reset endpoints are internal and can change.
 
 ## 🛠️ Development
 

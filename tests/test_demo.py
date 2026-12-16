@@ -61,7 +61,7 @@ class DemoTests(unittest.TestCase):
                     time.sleep(.01)
                 self.assertFalse(app.loading)
                 self.assertTrue(all(a["usage_live"] and a["resets_live"] for a in app.accounts))
-                app.set_tab("threads")
+                app.resumer.refresh(app.accounts)
                 wait_for_view(app.resumer)
                 self.assertEqual(len(app.resumer.visible), 8)
                 app.resumer.query = "shutter"

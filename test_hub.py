@@ -1,5 +1,6 @@
 import argparse
 import base64
+import curses
 from datetime import datetime, timedelta, timezone
 import io
 import json
@@ -15,7 +16,8 @@ import urllib.error
 from hub_accounts import (AccountService, CommandError, Controller, expires_in, merge_local,
                           registry_snapshot, remaining_percent, reset_count, usable_credits)
 from install_hub import install
-from codex_hub import HubApp, load_renamer
+from codex_hub import HubApp, VERSION, load_renamer
+from hub_updates import UpdateStatus
 
 PROJECT = Path(__file__).resolve().parent
 RENAMER = PROJECT
@@ -289,6 +291,78 @@ class AccountTests(unittest.TestCase):
 
 @unittest.skipUnless((RENAMER / "codex_renamer.py").exists(), "Local renamer unavailable")
 class LayoutTests(unittest.TestCase):
+    def test_enter_and_escape_in_empty_registry_and_disabled_shortcuts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = argparse.Namespace(codex_home=Path(tmp), renamer=False, limit=200, codex_bin="codex",
+                                      auth_bin="codex-auth", offline=False, warning_days=7, interval=180)
+            app = HubApp(args, load_renamer(RENAMER))
+            self.addCleanup(app.close)
+            with patch.object(app, "login") as login, patch.object(app, "start_action") as action, \
+                    patch.object(app, "refresh") as refresh:
+                for key in [*"qQjklLrRdDxX\t", *(getattr(curses, f"KEY_F{i}") for i in range(1, 11))]:
+                    self.assertTrue(app.handle_key(key))
+                    self.assertEqual(app.focus, "accounts")
+                    self.assertIsNone(app.menu_choice)
+                login.assert_not_called()
+                action.assert_not_called()
+                refresh.assert_not_called()
+                app.handle_key("\n")
+                self.assertEqual(app.menu_choice, 0)
+                self.assertTrue(app.handle_key("\x1b"))
+                self.assertIsNone(app.menu_choice)
+                app.handle_key("\n")
+                app.handle_key("\n")
+                login.assert_called_once_with(device_auth=False)
+                self.assertFalse(app.handle_key("\x1b"))
+
+    def test_overview_keeps_accounts_on_left_and_hides_directory_and_shortcuts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            fake = make_fixture(home)
+            args = argparse.Namespace(codex_home=home, renamer=False, limit=200, codex_bin=str(fake),
+                                      auth_bin=str(fake), offline=False, warning_days=7, interval=180)
+            app = HubApp(args, load_renamer(RENAMER))
+            self.addCleanup(app.close)
+            app.reload_local()
+            app.daemon = "running"
+            app.update_status = UpdateStatus("9.0.0")
+            for account in app.accounts:
+                for section in ("usage", "resets"):
+                    account.update(live_fetch(None, account, section))
+            app.resumer.visible = app.resumer.store.load()
+            app.screen = Mock()
+            app.handle_key(curses.KEY_DOWN)
+            for height, width in ((18, 76), (24, 80), (30, 108), (45, 180)):
+                app.screen.getmaxyx.return_value = (height, width)
+                app.screen.addstr.reset_mock()
+                with patch("codex_hub.curses.doupdate"), patch.object(app.threads, "set_cursor"), \
+                        patch.object(app.threads, "thread_style", return_value=0):
+                    app.draw()
+                draws = [call.args for call in app.screen.addstr.call_args_list]
+                text = "\n".join(item[2] for item in draws)
+                self.assertEqual(text.count("Limits checked"), 1)
+                for label in ("Server online", "4 ACCOUNTS", f"v{VERSION}", "Update available · v9.0.0",
+                              "Original thread 0", "Search conversations", "● ACTIVE"):
+                    self.assertIn(label, text)
+                server = next((y, x) for y, x, label, _ in draws if "Server online" in label)
+                version = next((y, x) for y, x, label, _ in draws if f"v{VERSION}" in label)
+                self.assertEqual(server[0], version[0])
+                self.assertLess(server[1], version[1])
+                self.assertIn((1, server[1]), [(y, x) for y, x, label, _ in draws if "Limits checked" in label])
+                self.assertIn((1, version[1]), [(y, x) for y, x, label, _ in draws if "Update available" in label])
+                self.assertIn((4, 2), [(y, x) for y, x, label, _ in draws if "4 ACCOUNTS" in label])
+                for label in ("Ctrl+", "Esc", "Business", "DIRECTORY", "/projects", "F3", "Tab", "ONE TERMINAL", "All accounts"):
+                    self.assertNotIn(label, text)
+                for y, x, label, style in draws:
+                    self.assertLessEqual(x + app.renamer.cell_width(label), width - 1)
+                    if "Original thread" in label:
+                        self.assertGreater(x, app.split())
+                    if label.startswith("account-"):
+                        self.assertLess(x, app.split())
+                        self.assertEqual(bool(style & curses.A_REVERSE), label.startswith("account-1"))
+                self.assertTrue(all(any(y == row and x == 1 and label.isspace() and style & curses.A_REVERSE
+                                        for y, x, label, style in draws) for row in range(5, 9)))
+
     def test_cancelled_login_restores_terminal_and_invalidates_old_responses(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

@@ -55,7 +55,7 @@ class DemoTerminalTests(unittest.TestCase):
             try:
                 wait_for("DEMO")
                 wait_for("4 ACCOUNTS")
-                wait_for("All accounts up to date")
+                wait_for("Limits checked")
                 def indexed_before_opening_threads():
                     index = list(scratch.glob("*/accountdeck/thread-search.sqlite"))
                     if not index:
@@ -66,37 +66,40 @@ class DemoTerminalTests(unittest.TestCase):
                     except sqlite3.Error:
                         return False
                 wait_until(indexed_before_opening_threads)
-                os.write(master, b"\x1bOBx")  # Down selects Personal; x opens the credit picker.
-                wait_for("Redeem saved reset")
+                os.write(master, b"\x1bOA\x1bOA\r")  # Work -> Personal, activate it.
+                wait_for("Personal is active")
+                os.write(master, b"\r\x1bOB\x1bOB\r")
                 wait_for("Account: Personal")
-                os.write(master, b"\x1b")  # Cancel once, then open for explicit confirmation.
+                os.write(master, b"\r")
+                wait_for("Redeem now")
+                os.write(master, b"\x1b")
                 time.sleep(.10)
                 self.assertNotIn(b"Reset redeemed", transcript)
-                os.write(master, b"xy")
+                os.write(master, b"\r\r\x1bOC\r")
                 wait_for("Reset redeemed for Personal")
-                os.write(master, b"\x1bOQ")  # F2
+                os.write(master, b"\x06")  # Search directly from Accounts
                 wait_for("Build a thread resumer")
                 wait_for("RUN")
                 opened_at = len(transcript)
                 frames = [glyph.encode() for glyph in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"]
                 wait_until(lambda: sum(frame in transcript[opened_at:] for frame in frames) >= 2)
                 os.write(master, b"shutter")  # Typing starts a live full-text search
-                wait_for("1 matches / 9 local threads")
+                wait_for("1 matches / 9")
                 os.write(master, b"\r")
                 wait_for("DEMO CONVERSATION")
                 wait_for("Use the shutter for NUC calibration")
                 os.write(master, b"\r")
                 wait_for("Returned from demo conversation")
-                os.write(master, b"\x1bOP")  # F1
+                os.write(master, b"\x1bOD")
                 wait_for("4 ACCOUNTS")
-                os.write(master, b"l")
+                os.write(master, b"\r\r")
                 wait_for("Demo login added")
                 wait_for("Guest")  # curses may update only the digit in the existing account count
-                os.write(master, b"\x1bOQ")  # F2
+                os.write(master, b"\x1bOC")
                 cleared_at = len(transcript)
-                os.write(master, b"\x15")  # Ctrl+U clears the search
-                wait_until(lambda: b"8 matches / 9 local threads" in transcript[cleared_at:])
-                os.write(master, b"\x12")  # Ctrl+R renames in the same tab
+                os.write(master, b"\x7f" * len("shutter"))
+                wait_until(lambda: b"8 matches / 9" in transcript[cleared_at:])
+                os.write(master, b"\x1bOC\x1bOB\r")  # Thread options, Rename
                 wait_for("Rename thread")
                 os.write(master, b"Screenshot example\r")
                 def renamed():
@@ -110,7 +113,7 @@ class DemoTerminalTests(unittest.TestCase):
                         connection.close()
                 wait_until(renamed)
                 wait_for("Renamed: Screenshot example")
-                os.write(master, b"\x1b[21~")  # F10
+                os.write(master, b"\x11")  # Ctrl+Q
                 wait_for_exit(process, master)
                 self.assertEqual(process.returncode, 0)
                 self.assertNotIn(b"Traceback", transcript)

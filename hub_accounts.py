@@ -81,7 +81,7 @@ def registry_snapshot(home: Path):
     try:
         data = json.loads((home / "accounts/registry.json").read_text())
     except FileNotFoundError:
-        return []  # First run: the user can add an account with l / L.
+        return []  # First run: the user can add an account with Enter.
     if not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
         raise ValueError("Unsupported Codex-Auth registry. Expected an accounts list.")
     result = []
@@ -164,8 +164,8 @@ class AccountService:
     def _error(error):
         if isinstance(error, urllib.error.HTTPError):
             if error.code == 401:
-                return "Sign-in expired · press l to log in"
-            return f"HTTP {error.code} · press r to retry"
+                return "Sign-in expired · log in again"
+            return f"HTTP {error.code}"
         return "Cannot refresh · check network / login"
 
     def fetch(self, account, section):
@@ -224,7 +224,7 @@ class AccountService:
                                    {"credit_id": credit_id, "redeem_request_id": request_id})
         except urllib.error.HTTPError as error:
             if error.code == 401:
-                raise CommandError("Sign-in expired · press l to log in") from None
+                raise CommandError("Sign-in expired · log in again") from None
             if 400 <= error.code < 500:
                 raise CommandError(f"ChatGPT rejected the reset (HTTP {error.code}) · check refreshed balances") from None
             raise CommandError(unknown) from None
@@ -301,7 +301,7 @@ class Controller:
         if code in (130, -signal.SIGINT):
             return False
         if code:
-            raise CommandError("Login did not complete · press l to try again")
+            raise CommandError("Login did not complete")
         return True
 
     def restart(self):

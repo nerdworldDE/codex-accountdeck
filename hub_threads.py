@@ -1,7 +1,7 @@
 """Local, account-independent thread discovery, content search and resume plans."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime
 import json
@@ -14,6 +14,11 @@ import sqlite3
 import threading
 import time
 
+from codex_resets import timestamp
+
+
+# Earlier indexes mixed chat messages with commands, tool output and patches.
+CHAT_INDEX = "chat-v1:"
 from hub_accounts import CommandError, clean
 
 
@@ -50,7 +55,7 @@ class SavedThread:
     id: str
     title: str
     cwd: str = ""
-    updated: int = 0
+    updated: float = 0
     created: int = 0
     model: str = ""
     source: str = ""
@@ -69,8 +74,8 @@ class SavedThread:
     def owner_key(self):
         return f"{self.user_id}::{self.account_id}" if self.user_id and self.account_id else ""
 
-    def metadata_text(self, account=""):
-        return " ".join((self.title, self.cwd, self.id, self.model, self.source, account)).casefold()
+    def activity_order(self, ranks):
+        return -self.updated, ranks.get(self.id, (0, 0, 0)), self.id
 
 
 def in_directory(directory, parent):
@@ -122,7 +127,7 @@ def text_parts(value):
         for item in value:
             yield from text_parts(item)
     elif isinstance(value, dict):
-        for key in ("text", "content", "output", "aggregatedOutput"):
+        for key in ("text", "content"):
             if key in value:
                 yield from text_parts(value[key])
 
@@ -133,21 +138,6 @@ def message_text(item):
         yield from text_parts(item.get("content", item.get("text", item.get("message", ""))))
     elif kind == "message" and item.get("role") in ("user", "assistant"):
         yield from text_parts(item.get("content", []))
-    elif kind == "commandExecution":
-        yield from text_parts(item.get("command", ""))
-        yield from text_parts(item.get("aggregatedOutput", ""))
-    elif kind == "mcpToolCall":
-        yield from text_parts(item.get("result", {}))
-    elif kind in ("function_call", "custom_tool_call"):
-        yield from text_parts(item.get("arguments", item.get("input", "")))
-    elif kind in ("function_call_output", "custom_tool_call_output"):
-        yield from text_parts(item.get("output", ""))
-    elif kind in ("exec_command_end", "mcp_tool_call_end"):
-        yield from text_parts(item.get("aggregated_output", item.get("result", {})))
-    elif kind == "fileChange":
-        for change in item.get("changes", []):
-            if isinstance(change, dict):
-                yield from text_parts(change.get("diff", ""))
 
 
 class ThreadStore:
@@ -157,6 +147,7 @@ class ThreadStore:
         self.cache_path = self.cache_dir / "thread-search.sqlite"
         self.paths = {}
         self.rollout_status = {}
+        self.activity_cache = {}
 
     @staticmethod
     def rollout_id(path, fallback):
@@ -276,6 +267,96 @@ class ThreadStore:
                 working = kind == "task_started"
         return working
 
+    @staticmethod
+    def action_time(line):
+        """Ignore resume metadata, context snapshots and usage reports."""
+        try:
+            record = json.loads(line)
+            payload = record["payload"]
+            kind = payload["type"]
+            if record["type"] == "event_msg":
+                if kind not in ("user_message", "agent_message", "task_started", "task_complete",
+                                "turn_aborted", "exec_command_end", "mcp_tool_call_end",
+                                "patch_apply_end", "web_search_end", "image_generation_end"):
+                    return 0
+            elif record["type"] == "response_item":
+                if kind == "message":
+                    if payload.get("role") not in ("user", "assistant"):
+                        return 0
+                elif kind not in ("function_call", "function_call_output", "custom_tool_call",
+                                  "custom_tool_call_output", "web_search_call", "image_generation_call"):
+                    return 0
+            else:
+                return 0
+            when = timestamp(record.get("timestamp"))
+            return when.timestamp() if when else 0
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, OverflowError):
+            return 0
+
+    def rollout_activity(self, path):
+        """Read backwards, normally only the last block of a legacy transcript."""
+        if not path:
+            return 0
+        try:
+            stat = Path(path).stat()
+            fingerprint = stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+            cached = self.activity_cache.get(path)
+            if cached and cached[0] == fingerprint:
+                return cached[1]
+            with Path(path).open("rb") as stream:
+                end, partial, activity = stat.st_size, [], 0
+                while end and not activity:
+                    size = min(end, 64 * 1024)
+                    end -= size
+                    stream.seek(end)
+                    lines = stream.read(size).split(b"\n")
+                    # A single tool output can span many blocks. Join it only once.
+                    if end and len(lines) == 1:
+                        partial.append(lines[0])
+                        continue
+                    if partial:
+                        lines[-1] += b"".join(reversed(partial))
+                    partial = [lines.pop(0)] if end else []
+                    for line in reversed(lines):
+                        if line and (activity := self.action_time(line)):
+                            break
+            self.activity_cache[path] = fingerprint, activity
+            return activity
+        except OSError:
+            return 0
+
+    def with_activity(self, records):
+        # Opening a thread can touch both threads.updated_at and the file mtime.
+        # Read actual conversation events using the history ID of the current rollout.
+        history = self.home / "thread_history_1.sqlite"
+        activity = {}
+        if history.is_file():
+            try:
+                with read_only(history) as db:
+                    db.execute("BEGIN")
+                    for table, fields, scale in (
+                        ("thread_turns", ("started_at", "completed_at"), 1),
+                        ("thread_items", ("created_at_ms", "started_at_ms", "completed_at_ms"), 1000),
+                    ):
+                        columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+                        times = [field for field in fields if field in columns]
+                        if not times or "thread_id" not in columns:
+                            continue
+                        # The history page index can seek directly to the latest entry.
+                        order = "rollout_ordinal" if "rollout_ordinal" in columns else times[0]
+                        valid = " OR ".join(f"{field}>0" for field in times)
+                        query = (f"SELECT {', '.join(times)} FROM {table} WHERE thread_id=? "
+                                 f"AND ({valid}) ORDER BY {order} DESC LIMIT 1")
+                        for thread in records:
+                            identity = self.rollout_id(thread.path, thread.id)
+                            row = db.execute(query, (identity,)).fetchone()
+                            if row:
+                                last = max(map(number, row)) / scale
+                                activity[thread.id] = max(activity.get(thread.id, 0), last)
+            except sqlite3.Error:
+                pass
+        return [replace(t, updated=activity.get(t.id) or self.rollout_activity(t.path)) for t in records]
+
     def load(self):
         path = self.database()
         names = {}
@@ -302,7 +383,7 @@ class ThreadStore:
                     result.append(SavedThread(
                         id=str(data["id"]),
                         title=clean(data.get("name") or names.get(data["id"]) or data.get("title") or data.get("preview") or data["id"]),
-                        cwd=data.get("cwd") or "", updated=number(data.get("updated_at")),
+                        cwd=data.get("cwd") or "",
                         created=number(data.get("created_at")), model=data.get("model") or "",
                         source="subagent" if agent else source, archived=bool(data.get("archived")),
                         tokens=number(data.get("tokens_used")), user_id=data.get("creator_user_id") or "",
@@ -311,7 +392,7 @@ class ThreadStore:
                 for thread in result:
                     if thread.path:
                         self.paths[self.rollout_id(thread.path, thread.id)] = thread.path
-                return result
+                return self.with_activity(result)
             except sqlite3.Error as error:
                 raise CommandError("Cannot read local thread database: " + clean(error)) from error
         result = []
@@ -320,18 +401,14 @@ class ThreadStore:
                 meta = session_meta(path)
                 if not meta.get("id"):
                     continue
-                try:
-                    updated = int(path.stat().st_mtime)
-                except OSError:
-                    continue
                 result.append(SavedThread(
                     id=meta["id"], title=clean(names.get(meta["id"]) or meta.get("title") or meta["id"]),
-                    cwd=meta.get("cwd") or "", updated=updated, source=str(meta.get("source") or ""),
+                    cwd=meta.get("cwd") or "", source=str(meta.get("source") or ""),
                     archived=archived, user_id=meta.get("creator_user_id") or "",
                     account_id=meta.get("creator_account_id") or "", path=str(path),
                     agent=bool(meta.get("parent_thread_id") or meta.get("agent_path")),
                 ))
-        return result
+        return self.with_activity(result)
 
     def content_parts(self, thread, cancelled, segments=None):
         """Paginated history is canonical; older installations use rollout JSONL."""
@@ -386,9 +463,8 @@ class ThreadStore:
             return "thread_id=?", (identity,)
         return "thread_id=? AND rollout_ordinal < ?", (identity, ordinal)
 
-    def fingerprints(self, thread, segments, history, has_revisions):
+    def fingerprint(self, segments, history, has_revisions):
         rollouts, files, revisions = [], [], []
-        missing_file = False
         for identity, path, ordinal, end in segments:
             try:
                 stat = Path(path).stat() if path else None
@@ -396,25 +472,13 @@ class ThreadStore:
                 stat = None
             rollouts.append((identity, ordinal, end, stat.st_mtime_ns if stat else 0, stat.st_size if stat else 0))
             files.append((stat.st_dev, stat.st_ino) if stat else None)
-            missing_file |= stat is None
             if history:
                 scope, parameters = self.history_scope(identity, ordinal)
                 maximum = history.execute(f"SELECT max(rollout_ordinal) FROM thread_items WHERE {scope}", parameters).fetchone()[0]
                 revision = (history.execute(f"SELECT max(updated_at_ordinal) FROM thread_items WHERE {scope}", parameters).fetchone()[0]
                             if maximum is not None and has_revisions else None)
                 revisions.append((maximum, revision))
-        # Keep recognizing the previous cache so the first upgrade can index
-        # its text without rereading unchanged transcripts.
-        legacy_parts = ";".join(":".join(map(str, part)) for part in rollouts)
-        legacy = f"ranked-v2:{thread.updated}:{legacy_parts}"
-        if missing_file:
-            for name in ("thread_history_1.sqlite", "thread_history_1.sqlite-wal"):
-                try:
-                    legacy += f":{(self.home / name).stat().st_mtime_ns}"
-                except FileNotFoundError:
-                    continue
-        fingerprint = json.dumps((3, rollouts, files, revisions), separators=(",", ":"))
-        return fingerprint, legacy
+        return CHAT_INDEX + json.dumps((rollouts, files, revisions), separators=(",", ":"))
 
     @contextmanager
     def cache_writer(self):
@@ -460,13 +524,13 @@ class ThreadStore:
 
     def update_document(self, cache, fts, thread, history, has_revisions, cancelled):
         segments = self.history_segments(thread)
-        fingerprint, legacy = self.fingerprints(thread, segments, history, has_revisions)
+        fingerprint = self.fingerprint(segments, history, has_revisions)
         cached = cache.execute("""SELECT d.rowid, d.fingerprint, t.document IS NOT NULL
                                 FROM documents d LEFT JOIN search_terms t ON t.document=d.rowid
                                 WHERE d.id=?""", (thread.id,)).fetchone()
         if cached and cached[1] == fingerprint and cached[2]:
             return False
-        if cached and cached[1] in (fingerprint, legacy):
+        if cached and cached[1] == fingerprint:
             prompts, body = cache.execute("SELECT prompts, text FROM documents WHERE rowid=?", (cached[0],)).fetchone()
         else:
             parts = self.content_parts(thread, cancelled, segments)
@@ -489,9 +553,7 @@ class ThreadStore:
                 self.remove_from_index(cache, fts, old[0], old_text, old_prompts)
             if old:
                 document = old[0]
-                if cached[1] in (fingerprint, legacy):
-                    cache.execute("UPDATE documents SET fingerprint=? WHERE rowid=?", (fingerprint, document))
-                else:
+                if cached[1] != fingerprint:
                     cache.execute("UPDATE documents SET fingerprint=?, text=?, prompts=? WHERE rowid=?",
                                   (fingerprint, body, prompts, document))
             else:
@@ -560,7 +622,9 @@ class ThreadStore:
             version = cache.execute("PRAGMA user_version").fetchone()[0]
             if not version:
                 return {}, {}
-            documents = {row[0]: row[1] for row in cache.execute("SELECT rowid, id FROM documents") if row[1] in ids}
+            # Rebuild incrementally. Never return old tool hits while indexing is in progress.
+            documents = {row[0]: row[1] for row in cache.execute(
+                "SELECT rowid, id FROM documents WHERE fingerprint GLOB ?", (CHAT_INDEX + "*",)) if row[1] in ids}
             body, prompts = {}, {}
             for needle in set(needles):
                 if len(needle) < 3:
@@ -600,7 +664,7 @@ class ThreadStore:
             return None
         needles = terms(query)
         if not needles:
-            return list(records), {}
+            return sorted(records, key=lambda row: (-row.updated, row.id)), {}
         try:
             body, prompts = self.cached_hits(records, needles, cancelled) if full_text else ({}, {})
         except sqlite3.Error:
@@ -609,20 +673,21 @@ class ThreadStore:
             raise
         matches, ranks = [], {}
         for thread in records:
-            metadata = thread.metadata_text(account_label(thread, accounts))
-            if all(needle in metadata or thread.id in body.get(needle, ()) for needle in needles):
+            title = thread.title.casefold()
+            path = "" if full_text else thread.cwd.casefold()
+            if all(needle in title or needle in path or thread.id in body.get(needle, ()) for needle in needles):
                 matches.append(thread)
-                title = thread.title.casefold()
                 ranks[thread.id] = (-sum(needle in title for needle in needles),
                                     -sum(thread.id in prompts.get(needle, ()) for needle in needles),
                                     -sum(thread.id in body.get(needle, ()) for needle in needles))
-        matches.sort(key=lambda row: (ranks[row.id], -row.updated, row.id))
+        matches.sort(key=lambda row: row.activity_order(ranks))
         return (matches, ranks) if not cancelled.is_set() else None
 
     def excerpt(self, identity, query, prompt):
         field = "prompts" if prompt else "text"
         with read_only(self.cache_path) as cache:
-            row = cache.execute(f"SELECT {field} FROM documents WHERE id=?", (identity,)).fetchone()
+            row = cache.execute(f"SELECT {field} FROM documents WHERE id=? AND fingerprint GLOB ?",
+                                (identity, CHAT_INDEX + "*")).fetchone()
         if row is None:
             return ""
         text = row[0]
