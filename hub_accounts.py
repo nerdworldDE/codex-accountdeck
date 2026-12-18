@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from uuid import uuid4
 
-from codex_resets import NoRedirect, available_credits, timestamp
+from codex_resets import NoRedirect, auth_binary, available_credits, switch_error, timestamp
 
 UTC = timezone.utc
 BASE_URL = "https://chatgpt.com/backend-api/wham/"
@@ -274,7 +274,7 @@ class Controller:
 
     def login(self, device_auth=False):
         """Let Codex-Auth own OAuth and the terminal; never capture its login codes."""
-        command = [self.auth, "login"]
+        command = [auth_binary(self.auth), "login"]
         if device_auth:
             command.append("--device-auth")
         try:
@@ -316,15 +316,10 @@ class Controller:
     def switch(self, account):
         label = clean(account.get("alias") or account.get("email") or "selected account")
         self.emit(f"Switching to {label}…")
-        result = self.run([self.auth, "switch", account["account_key"], "--json"])
-        try:
-            data = json.loads(result.stdout)
-            switched = data.get("switched_to") or {}
-            valid = switched.get("account_key") == account["account_key"]
-        except (ValueError, AttributeError):
-            valid = False
-        if result.returncode or not valid:
-            raise CommandError("Account switch failed. The service was not restarted; check Codex-Auth.")
+        result = self.run([auth_binary(self.auth), "switch", account["account_key"], "--json"])
+        error = switch_error(result, account["account_key"])
+        if error:
+            raise CommandError(error)
         try:
             self.restart()
         except CommandError as error:
