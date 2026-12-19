@@ -231,13 +231,33 @@ class AccountTests(unittest.TestCase):
                 controller.switch(registry_snapshot(self.home)[0])
             self.assertEqual(run.call_count, 1)
 
-    def test_login_inherits_the_terminal_and_supports_device_auth(self):
+    @patch("hub_accounts.auth_binary", return_value="/native/codex-auth")
+    def test_switch_shows_only_safe_diagnostics_and_never_retries(self, resolve):
+        controller = Controller(self.home)
+        account = registry_snapshot(self.home)[0]
+        for stdout, stderr, expected in (
+                ('{"error":{"code":"account_not_found","message":"no account matches secret"}}',
+                 "secret", "account was not found"),
+                ("", "Missing platform package @loongphy/codex-auth-darwin-x64. secret\nsecret",
+                 "Missing platform package"),
+                ('{"error":{"message":"Authorization: Bearer secret"}}', "", "status 1"),
+                ("", '{"access_token":"secret"}', "status 1"),
+                ("secret", "", "status 1")):
+            with self.subTest(expected=expected), patch.object(controller, "run") as run:
+                run.return_value = subprocess.CompletedProcess([], 1, stdout, stderr)
+                with self.assertRaisesRegex(CommandError, expected) as caught:
+                    controller.switch(account)
+                self.assertNotIn("secret", str(caught.exception))
+                run.assert_called_once_with(["/native/codex-auth", "switch", account["account_key"], "--json"])
+
+    @patch("hub_accounts.auth_binary", return_value="/native/codex-auth")
+    def test_login_inherits_the_terminal_and_supports_device_auth(self, resolve):
         controller = Controller(self.home)
         for device_auth in (False, True):
             with self.subTest(device_auth=device_auth), patch("hub_accounts.subprocess.Popen") as spawn:
                 spawn.return_value.__enter__.return_value.wait.return_value = 0
                 self.assertTrue(controller.login(device_auth))
-                expected = ["codex-auth", "login"] + (["--device-auth"] if device_auth else [])
+                expected = ["/native/codex-auth", "login"] + (["--device-auth"] if device_auth else [])
                 self.assertEqual(spawn.call_args.args[0], expected)
                 self.assertEqual(spawn.call_args.kwargs["env"]["CODEX_HOME"], str(self.home.resolve()))
                 for stream in ("stdin", "stdout", "stderr"):
@@ -247,14 +267,14 @@ class AccountTests(unittest.TestCase):
         with patch("hub_accounts.subprocess.Popen") as spawn:
             process = spawn.return_value.__enter__.return_value
             process.wait.side_effect = [KeyboardInterrupt, 0]
-            self.assertFalse(Controller(self.home).login())
+            self.assertFalse(Controller(self.home, auth=str(self.fake)).login())
             process.terminate.assert_called_once()
 
     def test_login_failure_is_reported(self):
         with patch("hub_accounts.subprocess.Popen") as spawn:
             spawn.return_value.__enter__.return_value.wait.return_value = 1
             with self.assertRaisesRegex(CommandError, "Login did not complete"):
-                Controller(self.home).login()
+                Controller(self.home, auth=str(self.fake)).login()
 
     def test_restart_failure_reports_account_already_changed(self):
         controller = Controller(self.home)

@@ -220,6 +220,52 @@ def terminal(snapshot, warning_days=7, color="auto", urgent=False, stream=None, 
     return accounts
 
 
+def auth_binary(auth="codex-auth"):
+    """Intel Python makes universal Node select x64 even on Apple Silicon."""
+    if auth != "codex-auth" or sys.platform != "darwin" or os.uname().machine != "x86_64":
+        return auth
+    launcher = shutil.which(auth)
+    if not launcher:
+        return auth
+    try:
+        script = Path(launcher).resolve(strict=True)
+        if script.parts[-4:] != ("@loongphy", "codex-auth", "bin", "codex-auth.js"):
+            return auth
+        # Only bypass the npm launcher for an ARM-only installation under Rosetta.
+        packages = script.parents[1] / "node_modules" / "@loongphy"
+        native = packages / "codex-auth-darwin-arm64/bin/codex-auth"
+        if (packages / "codex-auth-darwin-x64").exists() or not native.is_file() or not os.access(native, os.X_OK):
+            return auth
+        translated = subprocess.run(["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"],
+                                    capture_output=True, text=True, timeout=2)
+        if translated.returncode == 0 and translated.stdout.strip() == "1":
+            return str(native)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        pass
+    return auth
+
+
+def switch_error(result, key):
+    """Validate the switch without echoing account identifiers or credentials."""
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        data = None
+    if not result.returncode:
+        target = data.get("switched_to") if isinstance(data, dict) else None
+        if isinstance(target, dict) and target.get("account_key") == key:
+            return None
+        return "Account switch failed. Codex-Auth did not confirm the selected account."
+
+    # Even the first line of stderr or error.message can include private data.
+    error = data.get("error") if isinstance(data, dict) else None
+    if isinstance(error, dict) and error.get("code") == "account_not_found":
+        return "Account switch failed. The selected account was not found. Check your saved logins."
+    if (result.stderr or "").startswith("Missing platform package @loongphy/codex-auth-"):
+        return "Account switch failed. Missing platform package. Reinstall @loongphy/codex-auth for this architecture."
+    return f"Account switch failed. Codex-Auth exited with status {result.returncode}."
+
+
 def choose_account(accounts, home):
     """Switch by the stable key, using Codex-Auth's non-interactive JSON command."""
     if not accounts:
@@ -243,20 +289,15 @@ def choose_account(accounts, home):
             break
         print(f"Enter an account number between 1 and {len(accounts)}, or q to cancel.")
     try:
-        result = subprocess.run(["codex-auth", "switch", account["account_key"], "--json"],
+        result = subprocess.run([auth_binary(), "switch", account["account_key"], "--json"],
                                 env={**os.environ, "CODEX_HOME": str(home.expanduser().resolve())},
                                 capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         print("Could not run codex-auth. Check that it is installed and available in PATH.", file=sys.stderr)
         return 1
-    try:
-        data = json.loads(result.stdout)
-    except ValueError:
-        data = {}
-    if (result.returncode != 0 or not isinstance(data, dict)
-            or not isinstance(data.get("switched_to"), dict)
-            or data["switched_to"].get("account_key") != account["account_key"]):
-        print("Account switch failed. Check the account with codex-auth.", file=sys.stderr)
+    error = switch_error(result, account["account_key"])
+    if error:
+        print(error, file=sys.stderr)
         return 1
     label = account.get("email") or account.get("alias") or "selected account"
     print("Switched to " + "".join(c for c in label if c.isprintable()) + ".")

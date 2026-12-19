@@ -1,5 +1,6 @@
 import io
 import json
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
@@ -8,6 +9,63 @@ from unittest.mock import patch
 import urllib.error
 
 import codex_resets as app
+
+
+class AuthBinaryTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        package = Path(temp.name) / "@loongphy/codex-auth"
+        self.script = package / "bin/codex-auth.js"
+        self.script.parent.mkdir(parents=True)
+        self.script.touch()
+        self.packages = package / "node_modules/@loongphy"
+        self.native = self.packages / "codex-auth-darwin-arm64/bin/codex-auth"
+        self.native.parent.mkdir(parents=True)
+        self.native.touch(mode=0o755)
+        self.launcher = Path(temp.name) / "codex-auth"
+        self.launcher.symlink_to(self.script)
+        for mock in (patch.object(app.sys, "platform", "darwin"),
+                     patch.object(app.os, "uname"), patch.object(app.shutil, "which", return_value=str(self.launcher)),
+                     patch.object(app.subprocess, "run")):
+            mock.start()
+            self.addCleanup(mock.stop)
+        app.os.uname.return_value.machine = "x86_64"
+        app.subprocess.run.return_value = subprocess.CompletedProcess([], 0, "1\n", "")
+
+    def test_rosetta_uses_bundled_arm_binary_only_for_default_launcher(self):
+        self.assertEqual(app.auth_binary(), str(self.native.resolve()))
+        self.assertEqual(app.auth_binary(str(self.launcher)), str(self.launcher))
+        app.subprocess.run.assert_called_once_with(["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"],
+                                                   capture_output=True, text=True, timeout=2)
+
+    def test_native_macs_linux_and_existing_x64_package_keep_launcher(self):
+        with patch.object(app.sys, "platform", "linux"):
+            self.assertEqual(app.auth_binary(), "codex-auth")
+        app.os.uname.return_value.machine = "arm64"
+        self.assertEqual(app.auth_binary(), "codex-auth")
+        app.os.uname.return_value.machine = "x86_64"
+        (self.packages / "codex-auth-darwin-x64").mkdir()
+        self.assertEqual(app.auth_binary(), "codex-auth")
+        app.subprocess.run.assert_not_called()
+
+    def test_intel_or_unavailable_probe_keeps_launcher(self):
+        app.subprocess.run.return_value.stdout = "0"
+        self.assertEqual(app.auth_binary(), "codex-auth")
+        app.subprocess.run.side_effect = OSError()
+        self.assertEqual(app.auth_binary(), "codex-auth")
+
+    def test_missing_binary_and_custom_wrapper_keep_launcher(self):
+        self.native.unlink()
+        self.assertEqual(app.auth_binary(), "codex-auth")
+        self.native.mkdir()
+        self.assertEqual(app.auth_binary(), "codex-auth")
+        self.native.rmdir()
+        self.native.touch(mode=0o755)
+        self.launcher.unlink()
+        self.launcher.touch()
+        self.assertEqual(app.auth_binary(), "codex-auth")
+        app.subprocess.run.assert_not_called()
 
 
 class ResetTests(unittest.TestCase):
@@ -88,7 +146,8 @@ class ResetTests(unittest.TestCase):
 
 
 class AccountSwitchTests(unittest.TestCase):
-    def test_selection_uses_display_order_and_stable_key(self):
+    @patch("codex_resets.auth_binary", return_value="/native/codex-auth")
+    def test_selection_uses_display_order_and_stable_key(self, resolve):
         now = datetime.now(timezone.utc)
         snapshot = {"accounts": [
             {"account_key": "soon", "email": "same@example.org", "credits": [
@@ -105,7 +164,7 @@ class AccountSwitchTests(unittest.TestCase):
             run.return_value.returncode = 0
             run.return_value.stdout = json.dumps({"switched_to": {"account_key": "later"}})
             self.assertEqual(app.choose_account(accounts, Path("/tmp/test-codex-home")), 0)
-        self.assertEqual(run.call_args.args[0], ["codex-auth", "switch", "later", "--json"])
+        self.assertEqual(run.call_args.args[0], ["/native/codex-auth", "switch", "later", "--json"])
         self.assertEqual(run.call_args.kwargs["env"]["CODEX_HOME"], str(Path("/tmp/test-codex-home").resolve()))
         self.assertTrue(run.call_args.kwargs["capture_output"])
 
@@ -116,15 +175,17 @@ class AccountSwitchTests(unittest.TestCase):
                 self.assertEqual(app.choose_account([{"account_key": "one"}], Path("/tmp")), 0)
                 run.assert_not_called()
 
-    def test_failed_or_wrong_switch_is_not_reported_as_success(self):
-        for code, stdout in ((1, '{"error": {}}'), (0, "unexpected output"),
+    @patch("codex_resets.auth_binary", return_value="codex-auth")
+    def test_failed_or_wrong_switch_is_not_reported_as_success(self, resolve):
+        for code, stdout in ((1, '{"error": {}}'), (1, '{"switched_to": {"account_key": "one"}}'),
+                             (0, "unexpected output"),
                              (0, '{"switched_to": {"account_key": "wrong"}}')):
             with self.subTest(code=code, stdout=stdout), patch("builtins.input", return_value="1"), \
                     patch.object(app.subprocess, "run") as run, patch("sys.stderr", new=io.StringIO()) as errors:
-                run.return_value.returncode = code
-                run.return_value.stdout = stdout
+                run.return_value = subprocess.CompletedProcess([], code, stdout, "secret")
                 self.assertEqual(app.choose_account([{"account_key": "one"}], Path("/tmp")), 1)
                 self.assertIn("Account switch failed", errors.getvalue())
+                self.assertNotIn("secret", errors.getvalue())
 
 
 if __name__ == "__main__":
