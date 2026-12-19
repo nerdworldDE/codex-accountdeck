@@ -231,19 +231,24 @@ class AccountTests(unittest.TestCase):
                 controller.switch(registry_snapshot(self.home)[0])
             self.assertEqual(run.call_count, 1)
 
-    def test_switch_shows_only_a_short_diagnostic_and_never_retries(self):
+    @patch("hub_accounts.auth_binary", return_value="/native/codex-auth")
+    def test_switch_shows_only_safe_diagnostics_and_never_retries(self, resolve):
         controller = Controller(self.home)
         account = registry_snapshot(self.home)[0]
         for stdout, stderr, expected in (
-                ('{"error":{"message":"MissingAlias"},"private":"secret"}', "secret", "MissingAlias"),
-                ("", "Missing platform package\nsecret", "Missing platform package"),
+                ('{"error":{"code":"account_not_found","message":"no account matches secret"}}',
+                 "secret", "account was not found"),
+                ("", "Missing platform package @loongphy/codex-auth-darwin-x64. secret\nsecret",
+                 "Missing platform package"),
+                ('{"error":{"message":"Authorization: Bearer secret"}}', "", "status 1"),
+                ("", '{"access_token":"secret"}', "status 1"),
                 ("secret", "", "status 1")):
             with self.subTest(expected=expected), patch.object(controller, "run") as run:
                 run.return_value = subprocess.CompletedProcess([], 1, stdout, stderr)
                 with self.assertRaisesRegex(CommandError, expected) as caught:
                     controller.switch(account)
                 self.assertNotIn("secret", str(caught.exception))
-                run.assert_called_once()
+                run.assert_called_once_with(["/native/codex-auth", "switch", account["account_key"], "--json"])
 
     @patch("hub_accounts.auth_binary", return_value="/native/codex-auth")
     def test_login_inherits_the_terminal_and_supports_device_auth(self, resolve):

@@ -234,7 +234,7 @@ def auth_binary(auth="codex-auth"):
         # Only bypass the npm launcher for an ARM-only installation under Rosetta.
         packages = script.parents[1] / "node_modules" / "@loongphy"
         native = packages / "codex-auth-darwin-arm64/bin/codex-auth"
-        if (packages / "codex-auth-darwin-x64").exists() or not os.access(native, os.X_OK):
+        if (packages / "codex-auth-darwin-x64").exists() or not native.is_file() or not os.access(native, os.X_OK):
             return auth
         translated = subprocess.run(["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"],
                                     capture_output=True, text=True, timeout=2)
@@ -246,24 +246,23 @@ def auth_binary(auth="codex-auth"):
 
 
 def switch_error(result, key):
-    """Validate the selected account without displaying the raw JSON response."""
+    """Validate the switch without echoing account identifiers or credentials."""
     try:
         data = json.loads(result.stdout)
     except ValueError:
         data = None
-    detail = result.stderr
-    if isinstance(data, dict):
-        target = data.get("switched_to")
-        if not result.returncode and isinstance(target, dict) and target.get("account_key") == key:
-            return None
-        error = data.get("error")
-        if isinstance(error, dict) and isinstance(error.get("message"), str):
-            detail = error["message"]
     if not result.returncode:
+        target = data.get("switched_to") if isinstance(data, dict) else None
+        if isinstance(target, dict) and target.get("account_key") == key:
+            return None
         return "Account switch failed. Codex-Auth did not confirm the selected account."
-    if isinstance(detail, str) and detail.strip():
-        line = detail.strip().splitlines()[0]
-        return "Account switch failed: " + "".join(c for c in line if c.isprintable())[:200]
+
+    # Even the first line of stderr or error.message can include private data.
+    error = data.get("error") if isinstance(data, dict) else None
+    if isinstance(error, dict) and error.get("code") == "account_not_found":
+        return "Account switch failed. The selected account was not found. Check your saved logins."
+    if (result.stderr or "").startswith("Missing platform package @loongphy/codex-auth-"):
+        return "Account switch failed. Missing platform package. Reinstall @loongphy/codex-auth for this architecture."
     return f"Account switch failed. Codex-Auth exited with status {result.returncode}."
 
 

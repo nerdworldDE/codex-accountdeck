@@ -58,6 +58,10 @@ class AuthBinaryTests(unittest.TestCase):
     def test_missing_binary_and_custom_wrapper_keep_launcher(self):
         self.native.unlink()
         self.assertEqual(app.auth_binary(), "codex-auth")
+        self.native.mkdir()
+        self.assertEqual(app.auth_binary(), "codex-auth")
+        self.native.rmdir()
+        self.native.touch(mode=0o755)
         self.launcher.unlink()
         self.launcher.touch()
         self.assertEqual(app.auth_binary(), "codex-auth")
@@ -173,14 +177,15 @@ class AccountSwitchTests(unittest.TestCase):
 
     @patch("codex_resets.auth_binary", return_value="codex-auth")
     def test_failed_or_wrong_switch_is_not_reported_as_success(self, resolve):
-        for code, stdout in ((1, '{"error": {}}'), (0, "unexpected output"),
+        for code, stdout in ((1, '{"error": {}}'), (1, '{"switched_to": {"account_key": "one"}}'),
+                             (0, "unexpected output"),
                              (0, '{"switched_to": {"account_key": "wrong"}}')):
             with self.subTest(code=code, stdout=stdout), patch("builtins.input", return_value="1"), \
                     patch.object(app.subprocess, "run") as run, patch("sys.stderr", new=io.StringIO()) as errors:
-                run.return_value.returncode = code
-                run.return_value.stdout = stdout
+                run.return_value = subprocess.CompletedProcess([], code, stdout, "secret")
                 self.assertEqual(app.choose_account([{"account_key": "one"}], Path("/tmp")), 1)
                 self.assertIn("Account switch failed", errors.getvalue())
+                self.assertNotIn("secret", errors.getvalue())
 
 
 if __name__ == "__main__":
